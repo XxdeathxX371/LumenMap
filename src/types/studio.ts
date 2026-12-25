@@ -1,0 +1,773 @@
+export type ShapeType =
+  | 'square'
+  | 'circle'
+  | 'text'
+  | 'outline'
+  | 'cube'
+  | 'box'
+  | 'png'
+  | 'depth_map';
+
+export type EffectPreset =
+  | 'solid_color'
+  | 'solid_glow'
+  | 'rainbow_pulse'
+  | 'spotlight_sweep'
+  | 'wireframe_trace'
+  | 'geometric_shimmer'
+  | 'tunnel_vortex'
+  | 'liquid_blobs'
+  | 'synthwave_grid'
+  | 'pixel_matrix'
+  | 'contour_waves'
+  | 'shape_aware_neon';
+
+export type VisualSourceType =
+  | 'shader'
+  | 'solid'
+  | 'sketch'
+  | 'video'
+  | 'image'
+  | 'live_video';
+
+export type VisualCategory =
+  | 'All'
+  | 'Abstract'
+  | 'Tunnel'
+  | 'Blobs'
+  | 'Neon'
+  | 'Synthwave'
+  | 'Geometric'
+  | 'Pixel'
+  | 'Psychedelic'
+  | 'Contours'
+  | 'Static'
+  | 'Shape Aware'
+  | 'Draw'
+  | 'VJ Loops'
+  | '3D';
+
+export type BlendModeType = 'normal' | 'additive' | 'screen' | 'multiply';
+
+export type GizmoMode = 'translate' | 'rotate' | 'scale';
+
+export type OutputViewMode = 'editor' | 'split' | 'projector';
+
+export type StudioMode = 'fit' | 'play';
+
+export type MappingStyle = 'corner_pin' | 'grid' | 'freeform';
+
+export type ProjectorOrientation = 0 | 90 | 180 | 270;
+
+export type TestPatternMode =
+  | 'none'
+  | 'grid'
+  | 'crosshair'
+  | 'color_bars'
+  | 'checkerboard'
+  | 'focus_rings';
+
+export type AccentTheme = 'purple' | 'cyan' | 'emerald' | 'amber';
+export type PinHandleSize = 'sm' | 'md' | 'lg';
+export type StartupBehavior = 'home' | 'last_project';
+export type OutputAspectPreset = 'native' | '16:9' | '16:10' | '4:3' | 'custom';
+export type SecondaryDisplayOrientation = 'auto' | 'landscape' | 'portrait';
+export type SecondaryProjectorPosition = 'auto' | 'right' | 'left' | 'top' | 'bottom';
+export type SplitPreviewOrientation = 'side_by_side' | 'stacked';
+export type SplitPreviewRatioPreset = '50/50' | '40/60' | '60/40';
+export type SplitPreviewEditorBarMode = 'compact_dock' | 'auto_hide';
+
+export type SketchAnimationStyle = 'loop' | 'ping_pong';
+export type SketchShapeScope = 'everywhere' | 'inside' | 'outside';
+
+export interface SketchAnimationSettings {
+  style: SketchAnimationStyle;
+  playOnce: boolean;
+  fps: number; // 1..30 (default 12)
+  onionSkin: boolean;
+  onionSkinOpacity: number; // 0..100 (default 22)
+  onionSkinFrames: 1 | 2 | 3 | 4;
+  firstFrameReference: boolean;
+}
+
+export interface SketchAnimationData {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  frames: string[]; // PNG data URLs
+  settings: SketchAnimationSettings;
+  shapeScope: SketchShapeScope;
+  targetShapeId: string | null;
+}
+
+export interface ConnectedProjectorInfo {
+  connected: boolean;
+  id?: string;
+  name?: string;
+  type?: 'wired' | 'wireless' | 'window' | 'cast' | 'native';
+  ip?: string;
+  connectedAt?: string;
+}
+
+export interface LiveReceiverInfo {
+  id: string;
+  name: string;
+  transport: 'broadcast' | 'websocket' | 'presentation' | 'native';
+  connectedAt: string;
+}
+
+export interface DetectedScreenInfo {
+  id: string;
+  label: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
+export interface NativeDisplayInfo {
+  connected: boolean;
+  displayId?: number;
+  name?: string;
+  width?: number;
+  height?: number;
+}
+
+export type WsRelayStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export type DiscoveredDeviceSource = 'lan_ssdp' | 'lan_mdns' | 'native_android' | 'cast';
+
+export interface DiscoveredWirelessDevice {
+  id: string;
+  name: string;
+  address?: string;
+  port?: number;
+  source: DiscoveredDeviceSource;
+  protocolLabel: string;
+  reachableHint?: string;
+}
+
+export interface WirelessScanState {
+  status: 'idle' | 'scanning' | 'done' | 'error' | 'unavailable';
+  devices: DiscoveredWirelessDevice[];
+  message?: string;
+  scannedAt?: number;
+  localNetworkReachable?: boolean;
+}
+
+export type BackgroundSourceType = 'sample' | 'camera' | 'photo' | 'none';
+
+export type Vec2 = { x: number; y: number };
+export type Vec3 = { x: number; y: number; z: number };
+
+export interface CornerPins {
+  tl: Vec2;
+  tr: Vec2;
+  br: Vec2;
+  bl: Vec2;
+}
+
+export interface EdgeBezier {
+  c1: Vec2; // tangent handle offset (local space) near start corner (1/3 along edge)
+  c2: Vec2; // tangent handle offset (local space) near end corner (2/3 along edge)
+}
+
+export interface EdgeCurves {
+  top?: EdgeBezier;    // TL -> TR
+  right?: EdgeBezier;  // TR -> BR (stored top->bottom; shader reads bottom->top)
+  bottom?: EdgeBezier; // BL -> BR
+  left?: EdgeBezier;   // TL -> BL (stored top->bottom; shader reads bottom->top)
+}
+
+export type PlayFxType =
+  | 'tile'
+  | 'slide'
+  | 'kaleidoscope'
+  | 'rotate'
+  | 'zoom'
+  | 'blur'
+  | 'bw'
+  | 'invert'
+  | 'color_cycle';
+
+export interface PlayFxItem {
+  id: string;
+  type: PlayFxType;
+  enabled: boolean;
+  amount: number; // 0..100
+  speed: number;  // -100..100
+  stage: 'pre' | 'post';
+}
+
+export type VisualFitMode = 'crop' | 'aspect' | 'uniform' | 'fit';
+export type MediaFitMode = 'fill' | 'cover' | 'contain';
+
+export interface VisualAdjustParams {
+  opacity: number; // 0..100
+  color: number;   // 0..100 (hue shift)
+  rainbow: number; // 0..100 (prism saturation)
+  motion: number;  // 0..100 (speed)
+  density: number; // 0..100 (pattern scale)
+  shape: number;   // 0..100 (contrast / crispness)
+  warp: number;    // 0..100 (fluid swirl distortion)
+  detail: number;  // 0..100 (brightness / detail)
+}
+
+export const DEFAULT_VISUAL_ADJUST: VisualAdjustParams = {
+  opacity: 100,
+  color: 50,
+  rainbow: 35,
+  motion: 50,
+  density: 50,
+  shape: 50,
+  warp: 0,
+  detail: 50,
+};
+
+export interface LfoChannel {
+  id: string;
+  name: string;
+  enabled: boolean;
+  wave: 'sine' | 'triangle' | 'square' | 'saw';
+  syncBpm: boolean;
+  rateHz: number;
+  depth: number;
+  target: 'opacity' | 'hue' | 'zoom' | 'motion';
+}
+
+export interface TimelineCue {
+  id: string;
+  sceneId: string;
+  label: string;
+  startSec: number;
+  durationSec: number;
+  color: string;
+}
+
+export interface EdgeFeather {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface ColorGrade {
+  brightness: number; // 0.2..2.0
+  contrast: number; // 0.5..2.0
+  saturation: number; // 0..2.0
+  hue: number; // -180..180 deg
+  gamma: number; // 0.5..2.2
+}
+
+export interface AudioReactiveSettings {
+  enabled: boolean;
+  source: 'mic' | 'file';
+  sensitivity: number; // 0.2..3.0
+  reactIntensity: boolean;
+  reactSpeed: boolean;
+  reactScale: boolean;
+}
+
+export interface ShowPlaylistSettings {
+  autoAdvance: boolean;
+  intervalSec: number; // 3..120
+  crossfadeMs: number; // 0..2500
+  masterBlackout: boolean;
+  globalSpeed: number; // 0..3.0
+}
+
+export interface EffectSettings {
+  preset: EffectPreset;
+  color: string;
+  secondaryColor: string;
+  speed: number;
+  intensity: number;
+}
+
+export interface SyncedAudioFrame {
+  bass: number;
+  mid: number;
+  treble: number;
+  energy: number;
+  beat: boolean;
+  ts: number;
+}
+
+export interface VideoSyncClock {
+  anchorTimeSec: number;
+  anchorEpochMs: number;
+  syncNonce?: number;
+}
+
+export interface VideoPlaybackSettings {
+  playing: boolean;
+  loopMode: 'loop' | 'pingpong';
+  playbackSpeed: number; // 0.25..3.0
+  trimStart: number; // 0..1 normalized
+  trimEnd: number; // 0..1 normalized
+  syncClock?: VideoSyncClock;
+}
+
+export interface TextStyleSettings {
+  fontFamily: string;
+  bold: boolean;
+  italic: boolean;
+  fillMode: 'fill' | 'outline' | 'both';
+  letterSpacing: number; // px
+  align: 'left' | 'center' | 'right';
+  animation: 'none' | 'pulse' | 'marquee' | 'fade';
+}
+
+export interface KeyframeAutomation {
+  enabled: boolean;
+  durationSec: number; // 1..30
+  target: 'opacity' | 'intensity' | 'speed' | 'hue' | 'scale';
+  minVal: number;
+  maxVal: number;
+  wave: 'sine' | 'triangle' | 'square';
+}
+
+export interface EffectPresetPack {
+  id: string;
+  name: string;
+  effect: EffectSettings;
+  colorGrade: ColorGrade;
+}
+
+export interface MidiBinding {
+  id: string;
+  label: string;
+  midiNote?: number;
+  key?: string;
+  action: 'blackout' | 'next_scene' | 'prev_scene' | 'scene_index' | 'speed_up' | 'speed_down' | 'toggle_play';
+  sceneIndex?: number;
+}
+
+export interface MappedShape {
+  id: string;
+  name: string;
+  type: ShapeType;
+  visible: boolean;
+  locked: boolean;
+  muted?: boolean;
+  solo?: boolean;
+  groupId?: string;
+  opacity?: number; // 0..1
+  isMask?: boolean;
+  maskInvert?: boolean;
+  maskFeather?: number; // 0..0.35
+  layerOrder: number;
+  position: Vec3;
+  rotation: Vec3; // degrees
+  scale: Vec3;
+  blendMode: BlendModeType;
+  effect: EffectSettings;
+  visualSource?: VisualSourceType;
+  // Per-shape 4-corner normalized pin offsets (-0.5..0.5)
+  cornerWarp: CornerPins;
+  // Direct easy-mapping modifiers (corner rounding, curved arch bend, flip, true Bezier edge curves)
+  cornerRadius?: number; // 0..0.5
+  bendAmount?: number; // -100..100
+  edgeCurves?: EdgeCurves;
+  flipH?: boolean;
+  flipV?: boolean;
+  // Play-mode visual Adjust / Fit / Effects pipeline
+  visualFitMode?: VisualFitMode;
+  visualCrop?: CornerPins;
+  mediaFitMode?: MediaFitMode;
+  mediaZoom?: number; // 0.4..3.0 (default 1.0 = full fill edge-to-edge)
+  mediaPan?: Vec2; // -0.6..0.6
+  mediaAspect?: number;
+  visualAdjust?: VisualAdjustParams;
+  fxStack?: PlayFxItem[];
+  // Curved 3x3 mesh warp offsets (9 points in row-major order: top-left..bottom-right)
+  meshWarpEnabled?: boolean;
+  meshWarp?: Vec2[];
+  // Per-shape edge feathering & color grading calibration
+  edgeFeather?: EdgeFeather;
+  colorGrade?: ColorGrade;
+  // Keyframe loop automation
+  automation?: KeyframeAutomation;
+  // Type-specific & media fields
+  text?: string;
+  fontSize?: number;
+  textStyle?: TextStyleSettings;
+  outlinePoints?: Vec2[];
+  depthStrength?: number;
+  mediaDataUrl?: string;
+  depthMapDataUrl?: string;
+  videoDataUrl?: string;
+  videoPlayback?: VideoPlaybackSettings;
+  sketchDataUrl?: string;
+  sketchAnimation?: SketchAnimationData;
+  mediaFileName?: string;
+  depthMapFileName?: string;
+  videoFileName?: string;
+}
+
+export interface ScenePreset {
+  id: string;
+  name: string;
+  shapes: MappedShape[];
+}
+
+export interface StudioSettings {
+  disableAppAnimations: boolean;
+  projectorOrientation: ProjectorOrientation;
+  showShapeOutlineInCrop: boolean;
+  enableMaskMode: boolean;
+  hideBarsOnScroll: boolean;
+  muteImportedVideos: boolean;
+  showBorder: boolean;
+  snapCorners: boolean;
+  miniMapThumbnails: boolean;
+  autoAssignNewVisuals?: boolean;
+  customLogoDataUrl?: string;
+  customLogoOpacity: number;
+  customLogoCorner: 'tl' | 'tr' | 'bl' | 'br';
+  autoSaveEnabled?: boolean;
+  // Output & Display
+  outputAspectPreset?: OutputAspectPreset;
+  secondaryOrientation?: SecondaryDisplayOrientation;
+  secondaryProjectorPosition?: SecondaryProjectorPosition;
+  splitPreviewOrientation?: SplitPreviewOrientation;
+  splitPreviewRatio?: SplitPreviewRatioPreset;
+  splitPreviewEditorBar?: SplitPreviewEditorBarMode;
+  fpsCap?: 30 | 60 | 120;
+  overscanMargin?: number; // 0..0.15
+  startupBehavior?: StartupBehavior;
+  keepScreenAwake?: boolean;
+  // Canvas & Editing
+  showKeystoneControls?: boolean;
+  pinHandleSize?: PinHandleSize;
+  pinHandleColor?: string;
+  showCrosshairOnDrag?: boolean;
+  snapGridEnabled?: boolean;
+  snapGridSize?: 8 | 16 | 32;
+  touchSensitivity?: number; // 0.5..2.0
+  lockCanvasPan?: boolean;
+  undoLimit?: 20 | 50 | 100;
+  // Audio & Performance
+  audioDeviceId?: string;
+  beatSmoothing?: 'snappy' | 'smooth';
+  lowPowerMode?: boolean;
+  // Safety, Backup & Appearance
+  autoSaveIntervalSec?: 30 | 60 | 300;
+  confirmBeforeDelete?: boolean;
+  confirmBeforeExit?: boolean;
+  accentTheme?: AccentTheme;
+  stageLowGlow?: boolean;
+  blackoutHotkey?: string;
+  doubleTapExit?: boolean;
+}
+
+export interface ProjectorSettings {
+  fov: number; // degrees (15 - 95)
+  position: Vec3;
+  rotation: Vec3; // pitch, yaw, roll in degrees
+  lensShift: Vec2; // -0.5 to 0.5
+  exposure: number; // 0.2 to 2.5
+  aspectRatio: number; // 1.777 (16:9), 1.333 (4:3), 1.6 (16:10), 1.0
+}
+
+export interface KeystoneSettings {
+  enabled: boolean;
+  corners: CornerPins; // normalized 0..1 screen space
+  edgeSoftness: number; // 0..0.25
+  edgeFeather?: EdgeFeather; // independent T/R/B/L edge blending
+  wallTint?: string; // hex color compensation for colored/warm walls
+  showTestGrid: boolean;
+  testPattern?: TestPatternMode;
+}
+
+export interface BackgroundSettings {
+  source: BackgroundSourceType;
+  editorOnlyVisible: boolean;
+  opacity: number; // 0..1
+  fitMode?: 'cover' | 'contain';
+  flipX?: boolean;
+  flipY?: boolean;
+  zoom?: number; // 0.25..3.0
+  panX?: number; // -0.6..0.6
+  panY?: number; // -0.6..0.6
+  photoDataUrl?: string;
+  frozenFrameDataUrl?: string;
+  isCameraFrozen: boolean;
+}
+
+export interface ProjectData {
+  id?: string;
+  version: string;
+  name: string;
+  updatedAt: string;
+  shapes: MappedShape[];
+  scenes?: ScenePreset[];
+  activeSceneId?: string;
+  mappingStyle?: MappingStyle;
+  recentVisuals?: EffectPreset[];
+  settings?: StudioSettings;
+  projector: ProjectorSettings;
+  keystone: KeystoneSettings;
+  background: BackgroundSettings;
+}
+
+export interface GodotFileEntry {
+  path: string;
+  category: 'config' | 'scene' | 'script' | 'shader' | 'docs';
+  language: 'ini' | 'gdscript' | 'glsl' | 'markdown' | 'json';
+  title: string;
+  summary: string;
+  content: string;
+}
+
+export const LUMENMAP_ICON_URL = '/assets/lumenmap-icon.jpg';
+
+export const DEFAULT_EDGE_FEATHER: EdgeFeather = {
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+};
+
+export const DEFAULT_COLOR_GRADE: ColorGrade = {
+  brightness: 1.0,
+  contrast: 1.0,
+  saturation: 1.0,
+  hue: 0,
+  gamma: 1.0,
+};
+
+export const DEFAULT_MESH_WARP = (): Vec2[] =>
+  Array.from({ length: 9 }, () => ({ x: 0, y: 0 }));
+
+export const DEFAULT_VIDEO_PLAYBACK: VideoPlaybackSettings = {
+  playing: true,
+  loopMode: 'loop',
+  playbackSpeed: 1.0,
+  trimStart: 0,
+  trimEnd: 1,
+};
+
+export const DEFAULT_TEXT_STYLE: TextStyleSettings = {
+  fontFamily: 'Plus Jakarta Sans',
+  bold: true,
+  italic: false,
+  fillMode: 'fill',
+  letterSpacing: 0,
+  align: 'center',
+  animation: 'none',
+};
+
+export const DEFAULT_AUTOMATION: KeyframeAutomation = {
+  enabled: false,
+  durationSec: 6,
+  target: 'intensity',
+  minVal: 0.4,
+  maxVal: 1.8,
+  wave: 'sine',
+};
+
+export const ACCENT_THEME_COLORS: Record<AccentTheme, { primary: string; secondary: string; label: string }> = {
+  purple: { primary: '#8B7CF6', secondary: '#34D399', label: 'Violet' },
+  cyan: { primary: '#22D3EE', secondary: '#8B7CF6', label: 'Cyan' },
+  emerald: { primary: '#34D399', secondary: '#38BDF8', label: 'Emerald' },
+  amber: { primary: '#F59E0B', secondary: '#EC4899', label: 'Amber' },
+};
+
+export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
+  disableAppAnimations: false,
+  projectorOrientation: 0,
+  showShapeOutlineInCrop: false,
+  enableMaskMode: true,
+  hideBarsOnScroll: false,
+  muteImportedVideos: true,
+  showBorder: false,
+  snapCorners: true,
+  miniMapThumbnails: true,
+  customLogoOpacity: 0.7,
+  customLogoCorner: 'br',
+  autoSaveEnabled: true,
+  outputAspectPreset: 'native',
+  secondaryOrientation: 'auto',
+  secondaryProjectorPosition: 'auto',
+  splitPreviewOrientation: 'side_by_side',
+  splitPreviewRatio: '50/50',
+  splitPreviewEditorBar: 'compact_dock',
+  fpsCap: 60,
+  overscanMargin: 0,
+  startupBehavior: 'home',
+  keepScreenAwake: true,
+  showKeystoneControls: false,
+  pinHandleSize: 'md',
+  pinHandleColor: '#34D399',
+  showCrosshairOnDrag: true,
+  snapGridEnabled: false,
+  snapGridSize: 16,
+  touchSensitivity: 1.0,
+  lockCanvasPan: false,
+  undoLimit: 50,
+  audioDeviceId: '',
+  beatSmoothing: 'smooth',
+  lowPowerMode: false,
+  autoSaveIntervalSec: 60,
+  confirmBeforeDelete: false,
+  confirmBeforeExit: false,
+  accentTheme: 'purple',
+  stageLowGlow: false,
+  blackoutHotkey: 'b',
+  doubleTapExit: true,
+};
+
+export const SHAPE_LABELS: Record<ShapeType, string> = {
+  square: 'Square',
+  circle: 'Circle',
+  text: '3D Text',
+  outline: 'Outline',
+  cube: 'Cube',
+  box: 'Hollow Box',
+  png: 'Transparent PNG',
+  depth_map: 'Depth Surface',
+};
+
+export const EFFECT_LABELS: Record<EffectPreset, string> = {
+  solid_color: 'Solid Color',
+  solid_glow: 'Solid Glow',
+  rainbow_pulse: 'Rainbow Pulse',
+  spotlight_sweep: 'Spotlight Sweep',
+  wireframe_trace: 'Wireframe Trace',
+  geometric_shimmer: 'Geometric Shimmer',
+  tunnel_vortex: 'Tunnel Vortex',
+  liquid_blobs: 'Liquid Blobs',
+  synthwave_grid: 'Synthwave Grid',
+  pixel_matrix: 'Pixel Matrix',
+  contour_waves: 'Contour Waves',
+  shape_aware_neon: 'Shape Aware Neon',
+};
+
+export const VISUAL_CATEGORIES: VisualCategory[] = [
+  'All',
+  'Abstract',
+  'Tunnel',
+  'Blobs',
+  'Neon',
+  'Synthwave',
+  'Geometric',
+  'Pixel',
+  'Psychedelic',
+  'Contours',
+  'Static',
+  'Shape Aware',
+  'Draw',
+  'VJ Loops',
+  '3D',
+];
+
+export interface VisualCatalogItem {
+  preset: EffectPreset;
+  name: string;
+  categories: VisualCategory[];
+  defaultColor: string;
+  defaultSecondary: string;
+  gradient: string;
+}
+
+export const VISUAL_CATALOG: VisualCatalogItem[] = [
+  {
+    preset: 'shape_aware_neon',
+    name: 'Shape Aware Neon',
+    categories: ['Shape Aware', 'Neon', 'VJ Loops'],
+    defaultColor: '#34D399',
+    defaultSecondary: '#8B7CF6',
+    gradient: 'linear-gradient(135deg, #161424 0%, #34D399 45%, #8B7CF6 100%)',
+  },
+  {
+    preset: 'tunnel_vortex',
+    name: 'Tunnel Vortex',
+    categories: ['Tunnel', 'Psychedelic', 'VJ Loops', '3D'],
+    defaultColor: '#22D3EE',
+    defaultSecondary: '#A855F7',
+    gradient: 'radial-gradient(circle, #06050b 10%, #22D3EE 42%, #A855F7 78%, #161424 100%)',
+  },
+  {
+    preset: 'liquid_blobs',
+    name: 'Liquid Blobs',
+    categories: ['Blobs', 'Abstract', 'Psychedelic'],
+    defaultColor: '#EC4899',
+    defaultSecondary: '#8B7CF6',
+    gradient: 'radial-gradient(circle at 30% 35%, #EC4899 0%, #8B7CF6 48%, #161424 90%)',
+  },
+  {
+    preset: 'synthwave_grid',
+    name: 'Synthwave Grid',
+    categories: ['Synthwave', 'Neon', '3D', 'Geometric'],
+    defaultColor: '#F43F5E',
+    defaultSecondary: '#38BDF8',
+    gradient: 'linear-gradient(180deg, #1e1038 0%, #F43F5E 48%, #38BDF8 100%)',
+  },
+  {
+    preset: 'contour_waves',
+    name: 'Contour Waves',
+    categories: ['Contours', 'Abstract', 'Shape Aware'],
+    defaultColor: '#34D399',
+    defaultSecondary: '#0EA5E9',
+    gradient: 'repeating-radial-gradient(circle at 40% 50%, #34D399 0px, #161424 6px, #0EA5E9 12px)',
+  },
+  {
+    preset: 'pixel_matrix',
+    name: 'Pixel Matrix',
+    categories: ['Pixel', 'Geometric', 'VJ Loops'],
+    defaultColor: '#34D399',
+    defaultSecondary: '#7C3AED',
+    gradient: 'conic-gradient(from 90deg, #34D399, #7C3AED, #22D3EE, #34D399)',
+  },
+  {
+    preset: 'wireframe_trace',
+    name: 'Wireframe Trace',
+    categories: ['Shape Aware', 'Geometric', 'Neon'],
+    defaultColor: '#34D399',
+    defaultSecondary: '#0EA5E9',
+    gradient: 'linear-gradient(135deg, #0b161b 0%, #34D399 50%, #0EA5E9 100%)',
+  },
+  {
+    preset: 'rainbow_pulse',
+    name: 'Rainbow Pulse',
+    categories: ['Neon', 'Psychedelic', 'VJ Loops'],
+    defaultColor: '#A855F7',
+    defaultSecondary: '#22D3EE',
+    gradient: 'linear-gradient(90deg, #EC4899, #F59E0B, #34D399, #38BDF8, #8B5CF6)',
+  },
+  {
+    preset: 'geometric_shimmer',
+    name: 'Geometric Shimmer',
+    categories: ['Geometric', 'Abstract', '3D'],
+    defaultColor: '#7C3AED',
+    defaultSecondary: '#34D399',
+    gradient: 'linear-gradient(125deg, #311f6b 0%, #7C3AED 45%, #34D399 100%)',
+  },
+  {
+    preset: 'spotlight_sweep',
+    name: 'Spotlight Sweep',
+    categories: ['Abstract', 'Static', 'Neon'],
+    defaultColor: '#F1EFFA',
+    defaultSecondary: '#34D399',
+    gradient: 'linear-gradient(110deg, #161424 15%, #F1EFFA 50%, #161424 85%)',
+  },
+  {
+    preset: 'solid_glow',
+    name: 'Solid Glow',
+    categories: ['Static', 'Shape Aware'],
+    defaultColor: '#34D399',
+    defaultSecondary: '#7C3AED',
+    gradient: 'radial-gradient(circle, #34D399 0%, #161424 85%)',
+  },
+  {
+    preset: 'solid_color',
+    name: 'Solid Color',
+    categories: ['Static', 'Abstract'],
+    defaultColor: '#8B7CF6',
+    defaultSecondary: '#34D399',
+    gradient: 'linear-gradient(135deg, #8B7CF6 0%, #6D28D9 100%)',
+  },
+];
