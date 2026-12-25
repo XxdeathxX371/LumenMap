@@ -40,6 +40,7 @@ class MainActivity : BridgeActivity() {
     private lateinit var mediaRouter: MediaRouter
     private var presentation: ProjectorPresentation? = null
     private var currentDisplayInfoJson: String = JSONObject().put("connected", false).toString()
+    private var lastStateJson: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingWebPermissionRequest: PermissionRequest? = null
 
@@ -190,8 +191,9 @@ class MainActivity : BridgeActivity() {
             if (existing == null || existing.display.displayId != external.displayId) {
                 dismissPresentation()
                 try {
-                    val next = ProjectorPresentation(this, external, getProjectorUrl())
+                    val next = ProjectorPresentation(this, external, getProjectorUrl(), bridge?.localServer)
                     next.show()
+                    lastStateJson?.let { next.pushState(it) }
                     presentation = next
                 } catch (_: Exception) {
                     notifyController(JSONObject().put("connected", false))
@@ -344,6 +346,7 @@ class MainActivity : BridgeActivity() {
         @JavascriptInterface
         fun sendProjectorState(stateJson: String) {
             mainHandler.post {
+                lastStateJson = stateJson
                 presentation?.pushState(stateJson)
             }
         }

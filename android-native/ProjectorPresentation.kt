@@ -10,12 +10,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.getcapacitor.WebViewLocalServer
 import org.json.JSONObject
 
 /**
@@ -29,7 +32,8 @@ import org.json.JSONObject
 class ProjectorPresentation(
     outerContext: Context,
     display: Display,
-    private val projectorUrl: String
+    private val projectorUrl: String,
+    private val localServer: WebViewLocalServer? = null
 ) : Presentation(outerContext, display) {
 
     private var webView: WebView? = null
@@ -61,13 +65,24 @@ class ProjectorPresentation(
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.allowFileAccess = true
+            settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val req = request ?: return null
+                    return localServer?.shouldInterceptRequest(req)
+                        ?: super.shouldInterceptRequest(view, req)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (url == null || url == "about:blank") return
                     pageReady = true
                     pendingStateJson?.let { json ->
                         pendingStateJson = null
@@ -92,7 +107,10 @@ class ProjectorPresentation(
             return
         }
         val quoted = JSONObject.quote(stateJson)
-        val js = "window.dispatchEvent(new CustomEvent('lumenmap:nativeState', { detail: $quoted }));"
+        val js = """
+            window.__LUMENMAP_LAST_NATIVE_STATE__ = $quoted;
+            window.dispatchEvent(new CustomEvent('lumenmap:nativeState', { detail: $quoted }));
+        """.trimIndent()
         view.post {
             view.evaluateJavascript(js, null)
         }

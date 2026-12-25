@@ -15,6 +15,7 @@ declare global {
   interface Window {
     LumenMapAndroidBridge?: LumenMapAndroidBridge;
     __LUMENMAP_NATIVE_DISPLAY__?: NativeDisplayInfo;
+    __LUMENMAP_LAST_NATIVE_STATE__?: string;
     Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
   }
 }
@@ -184,6 +185,9 @@ export function subscribeNativeProjectorState(
   onState: (rawJson: string) => void,
 ): () => void {
   if (typeof window === 'undefined') return () => {};
+  if (typeof window.__LUMENMAP_LAST_NATIVE_STATE__ === 'string' && window.__LUMENMAP_LAST_NATIVE_STATE__.length > 0) {
+    onState(window.__LUMENMAP_LAST_NATIVE_STATE__);
+  }
   const handler = (ev: Event) => {
     const custom = ev as CustomEvent<string | undefined>;
     if (typeof custom.detail === 'string' && custom.detail.length > 0) {
