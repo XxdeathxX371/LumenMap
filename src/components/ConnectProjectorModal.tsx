@@ -691,7 +691,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     type="button"
                     disabled={!wirelessScanSupported && wirelessScan.status !== 'scanning'}
                     onClick={wirelessScan.status === 'scanning' ? onCancelWirelessScan : onScanWirelessProjectors}
-                    className={`flex h-11 flex-1 items-center justify-center gap-2 rounded-xl text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                       wirelessScan.status === 'scanning'
                         ? 'border border-amber-400/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
                         : 'bg-[#6855D6] text-white hover:bg-[#5B48C4]'
@@ -699,18 +699,18 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                   >
                     {wirelessScan.status === 'scanning' ? (
                       <>
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                        Scanning… (Tap to Stop)
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        <span className="truncate">Scanning… (Tap to Stop)</span>
                       </>
                     ) : !wirelessScanSupported ? (
                       <>
-                        <Search className="h-3.5 w-3.5" />
-                        Discovery Bridge Unavailable
+                        <Search className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">Discovery Unavailable</span>
                       </>
                     ) : (
                       <>
-                        <Search className="h-3.5 w-3.5" />
-                        Scan for Nearby Projectors
+                        <Search className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">Scan Projectors</span>
                       </>
                     )}
                   </button>
@@ -719,7 +719,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     <button
                       type="button"
                       onClick={onOpenNativeDisplaySettings}
-                      className="shrink-0 rounded-xl border border-white/15 bg-[#161424] px-3 text-[11px] font-semibold text-[#d5d0eb] hover:border-[#8B7CF6]/70"
+                      className="min-h-11 shrink-0 whitespace-nowrap rounded-xl border border-white/15 bg-[#161424] px-3 text-[11px] font-semibold text-[#d5d0eb] hover:border-[#8B7CF6]/70"
                     >
                       Cast Settings
                     </button>
@@ -820,16 +820,16 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
               {/* 3. Receiver URL & Real Scannable QR (Prominent + Tappable) */}
               <div className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Tv className="h-4 w-4 text-[#9E99B8]" />
-                    <span className="text-sm font-semibold text-white">Open on Projector Browser</span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Tv className="h-4 w-4 shrink-0 text-[#9E99B8]" />
+                    <span className="truncate text-sm font-semibold text-white">Open on Projector Browser</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCurrentView('qr')}
-                    className="flex min-h-[36px] items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[#c4b5fd] hover:bg-white/5 hover:underline"
+                    className="flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold text-[#c4b5fd] hover:bg-white/5 hover:underline"
                   >
-                    <QrCode className="h-3.5 w-3.5" />
+                    <QrCode className="h-3.5 w-3.5 shrink-0" />
                     Full QR
                   </button>
                 </div>

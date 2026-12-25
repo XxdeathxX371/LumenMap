@@ -9,7 +9,7 @@ import {
 } from '../types/studio';
 
 export const SAMPLE_WALL_IMAGE_URL =
-  '/src/assets/images/projection_wall_reference_1798030033102.jpg';
+  '/assets/images/projection_wall_reference_1798030033102.jpg';
 
 export const DEFAULT_CORNER_WARP = {
   tl: { x: 0, y: 0 },

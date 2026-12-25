@@ -383,6 +383,7 @@ interface ShapeRecord {
   loadToken?: number;
   depthToken?: number;
   lastSyncNonce?: number;
+  animatedImageDispose?: () => void;
   disposed?: boolean;
 }
 
@@ -639,8 +640,25 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
     blackTex.needsUpdate = true;
     const texLoader = new THREE.TextureLoader();
 
-    // Load blob:/data:/http(s): images cleanly without triggering CORS errors on local URLs in WebViews
-    const loadSafeImageTexture = (
+    // Load blob:/data:/http(s): images cleanly without triggering CORS errors on local URLs in WebViews.
+    // Animated GIF/WebP files are decoded via native ImageDecoder so every frame plays inside 3D shapes.
+    type WebImageDecoder = {
+      tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } | null };
+      decode: (opts: { frameIndex: number }) => Promise<{
+        image: CanvasImageSource & {
+          displayWidth?: number;
+          displayHeight?: number;
+          codedWidth?: number;
+          codedHeight?: number;
+          duration?: number;
+          close?: () => void;
+        };
+      }>;
+      close: () => void;
+    };
+    type WebImageDecoderCtor = new (init: { data: BufferSource; type: string }) => WebImageDecoder;
+
+    const loadStaticImageTexture = (
       url: string,
       onLoad: (tex: THREE.Texture, width: number, height: number) => void,
       onError: () => void,
@@ -668,6 +686,140 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       img.src = url;
     };
 
+    const loadSafeImageTexture = (
+      url: string,
+      onLoad: (tex: THREE.Texture, width: number, height: number, disposeAnim?: () => void) => void,
+      onError: () => void,
+    ) => {
+      const DecoderCtor = (
+        window as unknown as { ImageDecoder?: WebImageDecoderCtor }
+      ).ImageDecoder;
+      const mayBeAnimated =
+        typeof DecoderCtor === 'function' &&
+        (/^data:image\/(gif|webp)/i.test(url) ||
+          /\.(gif|webp)(\?|#|$)/i.test(url) ||
+          url.startsWith('blob:'));
+
+      if (!mayBeAnimated || !DecoderCtor) {
+        loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+        return;
+      }
+
+      let cancelled = false;
+      void (async () => {
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error('fetch failed');
+          const buf = await resp.arrayBuffer();
+          if (cancelled) return;
+          const bytes = new Uint8Array(buf);
+          const isGif =
+            bytes.length >= 6 &&
+            bytes[0] === 0x47 &&
+            bytes[1] === 0x49 &&
+            bytes[2] === 0x46;
+          const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+          const mime = isGif ? 'image/gif' : ctype.includes('webp') ? 'image/webp' : '';
+          if (!mime) {
+            loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+            return;
+          }
+
+          const decoder = new DecoderCtor({ data: buf, type: mime });
+          await decoder.tracks.ready;
+          const frameCount = decoder.tracks.selectedTrack?.frameCount ?? 1;
+          if (frameCount <= 1 || cancelled) {
+            decoder.close();
+            if (!cancelled) {
+              loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+            }
+            return;
+          }
+
+          const first = await decoder.decode({ frameIndex: 0 });
+          if (cancelled) {
+            first.image.close?.();
+            decoder.close();
+            return;
+          }
+          const w = first.image.displayWidth || first.image.codedWidth || 320;
+          const h = first.image.displayHeight || first.image.codedHeight || 180;
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            first.image.close?.();
+            decoder.close();
+            loadStaticImageTexture(url, (tex, lw, lh) => onLoad(tex, lw, lh), onError);
+            return;
+          }
+          ctx.drawImage(first.image, 0, 0, w, h);
+          const firstDurationMs = Math.max(
+            20,
+            Math.min(2000, Math.round((first.image.duration ?? 80_000) / 1000) || 80),
+          );
+          first.image.close?.();
+
+          const tex = new THREE.CanvasTexture(canvas);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.minFilter = THREE.LinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.generateMipmaps = false;
+          tex.wrapS = THREE.ClampToEdgeWrapping;
+          tex.wrapT = THREE.ClampToEdgeWrapping;
+          tex.needsUpdate = true;
+
+          let stopped = false;
+          let timerId: number | null = null;
+          let frameIdx = 1 % frameCount;
+
+          const tick = async () => {
+            if (stopped || cancelled) return;
+            try {
+              const decoded = await decoder.decode({ frameIndex: frameIdx });
+              if (stopped || cancelled) {
+                decoded.image.close?.();
+                return;
+              }
+              ctx.clearRect(0, 0, w, h);
+              ctx.drawImage(decoded.image, 0, 0, w, h);
+              const delayMs = Math.max(
+                20,
+                Math.min(2000, Math.round((decoded.image.duration ?? 80_000) / 1000) || 80),
+              );
+              decoded.image.close?.();
+              tex.needsUpdate = true;
+              frameIdx = (frameIdx + 1) % frameCount;
+              timerId = window.setTimeout(() => void tick(), delayMs);
+            } catch {
+              frameIdx = 0;
+              timerId = window.setTimeout(() => void tick(), 120);
+            }
+          };
+
+          timerId = window.setTimeout(() => void tick(), firstDurationMs);
+
+          const disposeAnim = () => {
+            stopped = true;
+            cancelled = true;
+            if (timerId !== null) window.clearTimeout(timerId);
+            try {
+              decoder.close();
+            } catch {
+              // ignore
+            }
+          };
+
+          onLoad(tex, w, h, disposeAnim);
+        } catch {
+          if (!cancelled) {
+            loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+          }
+        }
+      })();
+    };
+
     // Shape registry
     const shapeGroup = new THREE.Group();
     scene.add(shapeGroup);
@@ -679,6 +831,8 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       rec.disposed = true;
       rec.loadToken = (rec.loadToken ?? 0) + 1;
       rec.depthToken = (rec.depthToken ?? 0) + 1;
+      rec.animatedImageDispose?.();
+      rec.animatedImageDispose = undefined;
       shapeGroup.remove(rec.object);
       rec.object.traverse((child) => {
         if ((child as THREE.Mesh).geometry) {
@@ -885,11 +1039,14 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             const token = (targetRec.loadToken = (targetRec.loadToken ?? 0) + 1);
             loadSafeImageTexture(
               shape.mediaDataUrl,
-              (loaded, width, height) => {
+              (loaded, width, height, disposeAnim) => {
                 if (disposed || targetRec.disposed || targetRec.loadToken !== token) {
+                  disposeAnim?.();
                   loaded.dispose();
                   return;
                 }
+                targetRec.animatedImageDispose?.();
+                targetRec.animatedImageDispose = disposeAnim;
                 if (width > 0 && height > 0) {
                   targetRec.mediaAspect = width / height;
                 }
@@ -921,6 +1078,8 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             rec.mediaUrl = undefined;
             rec.videoUrl = undefined;
             rec.videoAutoplayFallbackMuted = false;
+            rec.animatedImageDispose?.();
+            rec.animatedImageDispose = undefined;
             // Dispose previous sketch animation textures
             if (rec.sketchAnimTextures) {
               rec.sketchAnimTextures.forEach((t) => {

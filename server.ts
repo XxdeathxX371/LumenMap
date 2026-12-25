@@ -5,6 +5,8 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import dgram from 'dgram';
+import dns from 'dns/promises';
+import net from 'net';
 import { WebSocketServer, WebSocket } from 'ws';
 
 type ClientRole = 'controller' | 'receiver';
@@ -496,6 +498,81 @@ async function startServer() {
         localNetworkReachable: false,
         message: 'Local network discovery failed.',
       });
+    }
+  });
+
+  const isDisallowedIp = (ip: string): boolean => {
+    if (!net.isIP(ip)) return true;
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
+      return true;
+    }
+    const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
+    if (!net.isIPv4(v4)) return false;
+    const [a, b] = v4.split('.').map((n) => parseInt(n, 10));
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  };
+
+  app.get('/api/media-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid media URL' });
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return res.status(400).json({ error: 'Only http(s) URLs are allowed' });
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.local')) {
+      return res.status(403).json({ error: 'Local addresses are blocked' });
+    }
+    try {
+      const records = await dns.lookup(host, { all: true });
+      if (records.length === 0 || records.some((r) => isDisallowedIp(r.address))) {
+        return res.status(403).json({ error: 'Private network addresses are blocked' });
+      }
+    } catch {
+      return res.status(400).json({ error: 'Could not resolve host' });
+    }
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12_000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: ac.signal,
+        redirect: 'follow',
+        headers: { 'User-Agent': 'LumenMapStudio/1.0' },
+      });
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: `Upstream HTTP ${upstream.status}` });
+      }
+      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.startsWith('image/') && !ctype.startsWith('video/')) {
+        return res.status(415).json({ error: 'URL did not return an image, GIF, or video' });
+      }
+      const len = Number(upstream.headers.get('content-length') || '0');
+      const MAX_BYTES = 25 * 1024 * 1024;
+      if (len > MAX_BYTES) {
+        return res.status(413).json({ error: 'File exceeds 25 MB limit' });
+      }
+      const arr = Buffer.from(await upstream.arrayBuffer());
+      if (arr.byteLength > MAX_BYTES) {
+        return res.status(413).json({ error: 'File exceeds 25 MB limit' });
+      }
+      res.setHeader('Content-Type', ctype);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.send(arr);
+    } catch {
+      return res.status(502).json({ error: 'Failed to download media' });
+    } finally {
+      clearTimeout(timer);
     }
   });
 

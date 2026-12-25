@@ -3120,26 +3120,44 @@ export default function App() {
       setCameraError('No camera API available on this device — use Load Photo instead.');
       return;
     }
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
+    } catch {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+      } catch {
+        setCameraError('Camera permission denied or no camera found. Use Load Photo fallback.');
+        return;
+      }
+    }
+    if (stream) {
       streamRef.current = stream;
+      (window as any).__LUMEN_STREAM = stream;
       setCameraActive(true);
       handleUpdateBackground({
         source: 'camera',
         editorOnlyVisible: true,
         isCameraFrozen: false,
       });
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
+      const attach = () => {
+        if (videoRef.current && streamRef.current) {
+          if (videoRef.current.srcObject !== streamRef.current) {
+            videoRef.current.srcObject = streamRef.current;
+          }
           videoRef.current.play().catch(() => {});
         }
-      }, 60);
-    } catch {
-      setCameraError('Camera permission denied or no camera found. Use Load Photo fallback.');
+      };
+      attach();
+      window.setTimeout(attach, 40);
+      window.setTimeout(attach, 150);
+      window.setTimeout(attach, 400);
     }
   }, [handleUpdateBackground]);
 
