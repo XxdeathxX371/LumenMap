@@ -476,34 +476,48 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             </h2>
             <div className={cardClass}>
               <div className="p-4 space-y-2">
-                <div className="text-sm font-medium text-white">Orientation</div>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="text-sm font-medium text-white">Split Position</div>
+                <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [
-                      { id: 'side_by_side', label: 'Side-by-Side (Out | Ed)' },
-                      { id: 'stacked', label: 'Stacked (Out Top)' },
+                      { id: 'left', label: 'Left', orient: 'side_by_side', secOrient: 'landscape' },
+                      { id: 'right', label: 'Right', orient: 'side_by_side', secOrient: 'landscape' },
+                      { id: 'top', label: 'Top', orient: 'stacked', secOrient: 'portrait' },
+                      { id: 'bottom', label: 'Bottom', orient: 'stacked', secOrient: 'portrait' },
                     ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          splitPreviewOrientation: opt.id,
-                          secondaryProjectorPosition: opt.id === 'stacked' ? 'top' : 'left',
-                          secondaryOrientation: opt.id === 'stacked' ? 'portrait' : 'landscape',
-                        })
-                      }
-                      className={`rounded-lg py-2 px-2 text-xs font-medium transition-colors ${
-                        (settings.splitPreviewOrientation ?? 'side_by_side') === opt.id
-                          ? 'bg-[#8B7CF6] text-white'
-                          : 'bg-[#161424] text-[#9E99B8] hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  ).map((opt) => {
+                    const currentPos =
+                      settings.secondaryProjectorPosition && settings.secondaryProjectorPosition !== 'auto'
+                        ? settings.secondaryProjectorPosition
+                        : (settings.splitPreviewOrientation ?? 'side_by_side') === 'stacked'
+                          ? 'top'
+                          : 'left';
+                    const active = currentPos === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            splitPreviewOrientation: opt.orient,
+                            secondaryProjectorPosition: opt.id,
+                            secondaryOrientation: opt.secOrient,
+                          })
+                        }
+                        className={`rounded-lg py-2 px-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-[#8B7CF6] text-white'
+                            : 'bg-[#161424] text-[#9E99B8] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
+                <p className="text-[11px] text-[#9E99B8]">
+                  Choose where the Projector Output pane appears in Split Preview.
+                </p>
               </div>
 
               <div className="p-4 space-y-2">
@@ -534,7 +548,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   {(
                     [
-                      { id: 'compact_dock', label: 'Compact Dock' },
+                      { id: 'compact_dock', label: 'Fixed Dock' },
                       { id: 'auto_hide', label: 'Auto-Hide' },
                     ] as const
                   ).map((mode) => (

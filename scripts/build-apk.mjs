@@ -30,6 +30,7 @@ function ensureManifestPermissions() {
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />',
     '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
@@ -63,9 +64,48 @@ function ensureManifestPermissions() {
   console.log('✓ Patched AndroidManifest.xml with stage permissions and hardware acceleration.');
 }
 
+function ensureKotlinGradleSupport() {
+  const rootGradlePath = path.join(androidDir, 'build.gradle');
+  const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
+
+  if (fs.existsSync(rootGradlePath)) {
+    let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
+    if (!rootGradle.includes('kotlin-gradle-plugin')) {
+      rootGradle = rootGradle.replace(
+        /(classpath\s+['"]com\.android\.tools\.build:gradle:[^'"]+['"])/,
+        `$1\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21'`,
+      );
+      fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
+    }
+  }
+
+  if (fs.existsSync(appGradlePath)) {
+    let appGradle = fs.readFileSync(appGradlePath, 'utf8');
+    if (!appGradle.includes('org.jetbrains.kotlin.android')) {
+      appGradle = appGradle.replace(
+        /(apply\s+plugin:\s*['"]com\.android\.application['"])/,
+        `$1\napply plugin: 'org.jetbrains.kotlin.android'`,
+      );
+    }
+    if (!appGradle.includes('kotlinOptions')) {
+      appGradle = appGradle.replace(
+        /(buildTypes\s*\{[\s\S]*?\n\s*\})/,
+        `$1\n    kotlinOptions {\n        jvmTarget = '21'\n    }`,
+      );
+    }
+    fs.writeFileSync(appGradlePath, appGradle, 'utf8');
+  }
+  console.log('✓ Verified Kotlin Android Gradle configuration in ./android');
+}
+
 function copyNativeBridgeFiles() {
   if (!fs.existsSync(nativeDir)) return;
   fs.mkdirSync(javaPkgDir, { recursive: true });
+  const legacyJavaMain = path.join(javaPkgDir, 'MainActivity.java');
+  if (fs.existsSync(legacyJavaMain)) {
+    fs.unlinkSync(legacyJavaMain);
+    console.log(`✓ Removed conflicting ${path.relative(rootDir, legacyJavaMain)}`);
+  }
   for (const file of ['MainActivity.kt', 'ProjectorPresentation.kt']) {
     const src = path.join(nativeDir, file);
     const dst = path.join(javaPkgDir, file);
@@ -98,6 +138,7 @@ function main() {
   }
 
   copyNativeBridgeFiles();
+  ensureKotlinGradleSupport();
   ensureManifestPermissions();
   run('npx cap copy android');
 

@@ -441,6 +441,7 @@ export interface StudioSettings {
   keepScreenAwake?: boolean;
   // Canvas & Editing
   showKeystoneControls?: boolean;
+  keystonePackPos?: { x: number; y: number };
   pinHandleSize?: PinHandleSize;
   pinHandleColor?: string;
   showCrosshairOnDrag?: boolean;
@@ -599,7 +600,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   overscanMargin: 0,
   startupBehavior: 'home',
   keepScreenAwake: true,
-  showKeystoneControls: false,
+  showKeystoneControls: true,
   pinHandleSize: 'md',
   pinHandleColor: '#34D399',
   showCrosshairOnDrag: true,

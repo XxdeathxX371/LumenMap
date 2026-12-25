@@ -2,12 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   Cable,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
   Code2,
+  Copy,
   Download,
   FolderOpen,
+  MoreVertical,
+  Pencil,
   Settings,
   Trash2,
   Wifi,
@@ -34,6 +38,9 @@ interface HomeScreenProps {
   recentProjects: RecentProjectEntry[];
   onNewProject: () => void;
   onOpenRecentProject: (entry: RecentProjectEntry) => void;
+  onRenameRecentProject?: (id: string, newName: string) => void;
+  onDuplicateRecentProject?: (entry: RecentProjectEntry) => void;
+  onExportRecentProject?: (entry: RecentProjectEntry) => void;
   onDeleteRecentProject: (id: string) => void;
   onImportProjectJson: () => void;
   onOpenConnectProjector: (initialView?: ConnectModalView) => void;
@@ -55,6 +62,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   recentProjects,
   onNewProject,
   onOpenRecentProject,
+  onRenameRecentProject,
+  onDuplicateRecentProject,
+  onExportRecentProject,
   onDeleteRecentProject,
   onImportProjectJson,
   onOpenConnectProjector,
@@ -67,6 +77,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [projectorCardOpen, setProjectorCardOpen] = useState(projectorConnected);
   const [quickStartOpen, setQuickStartOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
+  const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!quickStartOpen && !docsOpen) return;
@@ -313,51 +328,252 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {/* RECENT PROJECTS Section */}
           {recentProjects.length > 0 && (
             <section className="space-y-2.5">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-between gap-2 px-1">
                 <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#9E99B8]">
                   Recent Projects
                 </h2>
-                <button
-                  type="button"
-                  onClick={onImportProjectJson}
-                  className="flex items-center gap-1 text-[11px] font-medium text-[#34D399] hover:underline"
-                >
-                  <FolderOpen className="h-3 w-3" />
-                  Open JSON
-                </button>
+                <div className="flex items-center gap-3">
+                  {onResumeProject && (
+                    <button
+                      type="button"
+                      onClick={onResumeProject}
+                      className="text-[11px] font-medium text-[#c4b5fd] hover:underline"
+                    >
+                      Manage All
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onImportProjectJson}
+                    className="flex items-center gap-1 text-[11px] font-medium text-[#34D399] hover:underline"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    Open JSON
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2">
-                {recentProjects.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#242136] px-4 py-3 transition-colors hover:border-white/20"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onOpenRecentProject(entry)}
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                {recentProjects.map((entry) => {
+                  const sceneCount = entry.data.scenes?.length || 1;
+                  const isRenaming = renamingId === entry.id;
+                  const isConfirmingDelete = confirmDeleteId === entry.id;
+                  const isExpanded = expandedProjectId === entry.id;
+
+                  const submitRename = () => {
+                    const trimmed = draftName.trim();
+                    if (!trimmed) {
+                      setRenameError('Enter a project name');
+                      return;
+                    }
+                    onRenameRecentProject?.(entry.id, trimmed);
+                    setRenamingId(null);
+                    setRenameError(null);
+                  };
+
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-2xl border border-white/[0.08] bg-[#242136] px-4 py-3 transition-colors hover:border-white/20"
                     >
-                      <Clock className="h-4 w-4 shrink-0 text-[#9E99B8]" />
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-white">
-                          {entry.name}
-                        </div>
-                        <div className="text-[11px] text-[#9E99B8] tabular-nums">
-                          {entry.shapeCount} shapes · {new Date(entry.updatedAt).toLocaleDateString()}
-                        </div>
+                      <div className="flex items-center justify-between gap-2">
+                        {isRenaming ? (
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={60}
+                                value={draftName}
+                                onChange={(e) => {
+                                  setDraftName(e.target.value);
+                                  if (renameError) setRenameError(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') submitRename();
+                                  if (e.key === 'Escape') {
+                                    setRenamingId(null);
+                                    setRenameError(null);
+                                  }
+                                }}
+                                aria-label="Project name"
+                                className="h-9 min-w-0 flex-1 rounded-xl border border-[#8B7CF6] bg-[#161424] px-3 text-sm text-white focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={submitRename}
+                                aria-label="Save project name"
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#34D399] text-[#161424] hover:opacity-90"
+                              >
+                                <Check className="h-4 w-4 stroke-[2.5]" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingId(null);
+                                  setRenameError(null);
+                                }}
+                                aria-label="Cancel rename"
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                            {renameError && (
+                              <span className="px-1 text-[11px] text-rose-400">{renameError}</span>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenRecentProject(entry)}
+                              className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                            >
+                              <Clock className="h-4 w-4 shrink-0 text-[#9E99B8]" />
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium text-white">
+                                  {entry.name}
+                                </div>
+                                <div className="text-[11px] text-[#9E99B8] tabular-nums">
+                                  {entry.shapeCount} shape{entry.shapeCount === 1 ? '' : 's'} · {sceneCount} scene{sceneCount === 1 ? '' : 's'} · {new Date(entry.updatedAt).toLocaleDateString()}
+                                </div>
+                              </div>
+                            </button>
+
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {onRenameRecentProject && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    setExpandedProjectId(null);
+                                    setRenamingId(entry.id);
+                                    setDraftName(entry.name);
+                                    setRenameError(null);
+                                  }}
+                                  title="Rename project"
+                                  aria-label={`Rename ${entry.name}`}
+                                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] transition-colors hover:bg-white/5 hover:text-white"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  setExpandedProjectId((curr) => (curr === entry.id ? null : entry.id));
+                                }}
+                                title="More project actions"
+                                aria-label={`Actions for ${entry.name}`}
+                                aria-expanded={isExpanded}
+                                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                                  isExpanded
+                                    ? 'bg-[#6855D6]/25 text-white'
+                                    : 'text-[#9E99B8] hover:bg-white/5 hover:text-white'
+                                }`}
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRecentProject(entry.id)}
-                      aria-label={`Remove ${entry.name}`}
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#9E99B8] hover:bg-white/5 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
+
+                      {/* Inline delete confirmation */}
+                      {isConfirmingDelete && !isRenaming && (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                          <span className="truncate text-xs font-medium text-rose-300">
+                            Delete &ldquo;{entry.name}&rdquo;?
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="h-8 rounded-lg border border-white/15 bg-[#161424] px-3 text-xs font-medium text-white hover:bg-white/10"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteRecentProject(entry.id);
+                                setConfirmDeleteId(null);
+                                setExpandedProjectId(null);
+                              }}
+                              className="h-8 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Expandable inline action bar (no popover clipping on mobile) */}
+                      {isExpanded && !isRenaming && !isConfirmingDelete && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenRecentProject(entry)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#6855D6] px-3 text-xs font-semibold text-white hover:bg-[#5B48C4]"
+                          >
+                            Open
+                          </button>
+                          {onRenameRecentProject && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedProjectId(null);
+                                setRenamingId(entry.id);
+                                setDraftName(entry.name);
+                                setRenameError(null);
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-[#161424] px-2.5 text-xs font-medium text-[#d5d0eb] hover:border-white/25 hover:text-white"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Rename
+                            </button>
+                          )}
+                          {onDuplicateRecentProject && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDuplicateRecentProject(entry);
+                                setExpandedProjectId(null);
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-[#161424] px-2.5 text-xs font-medium text-[#d5d0eb] hover:border-white/25 hover:text-white"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Duplicate
+                            </button>
+                          )}
+                          {onExportRecentProject && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onExportRecentProject(entry);
+                                setExpandedProjectId(null);
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-[#161424] px-2.5 text-xs font-medium text-[#34D399] hover:border-[#34D399]/50"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              JSON
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(entry.id)}
+                            className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}

@@ -125,8 +125,16 @@ export const SavedProjectsModal: React.FC<SavedProjectsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm touch-manipulation"
+      onPointerDown={(e) => {
+        (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+          onClose();
+        }
+        (e.currentTarget as HTMLDivElement).dataset.bd = '0';
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Saved Projects"

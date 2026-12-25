@@ -160,9 +160,11 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
   const [qrLanSnapshot, setQrLanSnapshot] = useState<string>('');
 
   const currentLanSig = lanAddresses.join('|');
+  const wasOpenRef = React.useRef(false);
+  const backdropDownRef = React.useRef(false);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setCurrentView(initialView);
       setCablesExpanded(false);
       setShowIframeNotice(false);
@@ -170,7 +172,11 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
       setServerInput(wsServerUrl);
       setRoomInput(wsRoomId);
       setQrLanSnapshot(currentLanSig);
+    } else if (isOpen && wasOpenRef.current) {
+      setServerInput((prev) => (prev === wsServerUrl ? prev : wsServerUrl));
+      setRoomInput((prev) => (prev === wsRoomId ? prev : wsRoomId));
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, initialView, wsServerUrl, wsRoomId, currentLanSig]);
 
   useEffect(() => {
@@ -286,8 +292,16 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm"
-      onClick={onClose}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm touch-manipulation"
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropDownRef.current) {
+          onClose();
+        }
+        backdropDownRef.current = false;
+      }}
       role="dialog"
       aria-modal="true"
     >
@@ -305,7 +319,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 type="button"
                 onClick={() => setCurrentView('overview')}
                 aria-label="Back to overview"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#9E99B8] transition-colors hover:bg-white/5 hover:text-white"
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-[#9E99B8] touch-manipulation transition-colors hover:bg-white/5 hover:text-white active:bg-white/10"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1179,10 +1193,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setCurrentView('wired')}
-                className={`flex w-full items-center justify-between gap-4 rounded-2xl p-4 text-left transition-all active:scale-[0.99] ${
+                className={`flex min-h-[68px] w-full items-center justify-between gap-4 rounded-2xl p-4 text-left touch-manipulation transition-colors ${
                   wiredConnected
-                    ? 'border border-[#34D399]/60 bg-[#34D399]/15 text-white'
-                    : 'border border-white/[0.08] bg-[#242136] hover:bg-[#2e2a44] hover:border-white/20 text-[#F1EFFA]'
+                    ? 'border border-[#34D399]/60 bg-[#34D399]/15 text-white active:bg-[#34D399]/25'
+                    : 'border border-white/[0.08] bg-[#242136] hover:bg-[#2e2a44] hover:border-white/20 active:bg-[#2e2a44] text-[#F1EFFA]'
                 }`}
               >
                 <div className="flex items-center gap-3.5">
@@ -1209,10 +1223,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setCurrentView('wireless')}
-                className={`flex w-full items-center justify-between gap-4 rounded-2xl p-4 text-left transition-all active:scale-[0.99] ${
+                className={`flex min-h-[68px] w-full items-center justify-between gap-4 rounded-2xl p-4 text-left touch-manipulation transition-colors ${
                   wirelessConnected
-                    ? 'border border-[#34D399]/60 bg-[#34D399]/15 text-white'
-                    : 'border border-white/[0.08] bg-[#242136] hover:bg-[#2e2a44] hover:border-white/20 text-[#F1EFFA]'
+                    ? 'border border-[#34D399]/60 bg-[#34D399]/15 text-white active:bg-[#34D399]/25'
+                    : 'border border-white/[0.08] bg-[#242136] hover:bg-[#2e2a44] hover:border-white/20 active:bg-[#2e2a44] text-[#F1EFFA]'
                 }`}
               >
                 <div className="flex items-center gap-3.5">

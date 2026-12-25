@@ -18,10 +18,10 @@ import android.view.Display
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.BridgeWebChromeClient
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,11 +61,14 @@ class MainActivity : BridgeActivity() {
         nsdManager = getSystemService(Context.NSD_SERVICE) as NsdManager
         mediaRouter = getSystemService(Context.MEDIA_ROUTER_SERVICE) as MediaRouter
 
-        bridge?.webView?.let { webView ->
+        bridge?.let { capBridge ->
+            val webView = capBridge.webView
             webView.settings.mediaPlaybackRequiresUserGesture = false
             webView.settings.databaseEnabled = true
+            webView.settings.allowFileAccess = true
+            webView.settings.allowContentAccess = true
             webView.addJavascriptInterface(AndroidProjectorBridge(), "LumenMapAndroidBridge")
-            webView.webChromeClient = object : WebChromeClient() {
+            webView.webChromeClient = object : BridgeWebChromeClient(capBridge) {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     mainHandler.post {
                         handleWebPermissionRequest(request)
@@ -85,6 +88,7 @@ class MainActivity : BridgeActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.READ_MEDIA_IMAGES)
             perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
             perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }

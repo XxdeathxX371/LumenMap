@@ -79,9 +79,15 @@ export const ShowDeckModal: React.FC<ShowDeckModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4"
-      onClick={() => {
-        if (!deckLocked) onClose();
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 touch-manipulation"
+      onPointerDown={(e) => {
+        (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+      }}
+      onClick={(e) => {
+        if (!deckLocked && e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+          onClose();
+        }
+        (e.currentTarget as HTMLDivElement).dataset.bd = '0';
       }}
       role="dialog"
       aria-modal="true"

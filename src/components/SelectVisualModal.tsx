@@ -377,10 +377,18 @@ export const SelectVisualModal: React.FC<SelectVisualModalProps> = ({
     <>
       {fileInputs}
       <div
-        className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/45"
+        className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/45 touch-manipulation"
         role="dialog"
         aria-modal="true"
-        onClick={attemptClose}
+        onPointerDown={(e) => {
+          (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+            attemptClose();
+          }
+          (e.currentTarget as HTMLDivElement).dataset.bd = '0';
+        }}
       >
 
       <div

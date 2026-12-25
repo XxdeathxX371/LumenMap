@@ -86,7 +86,18 @@ export const ReactiveModal: React.FC<ReactiveModalProps> = ({
   const trebPct = audioActive ? Math.min(100, Math.round(lv.treble * audioSettings.sensitivity * 85)) : 5;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 touch-manipulation"
+      onPointerDown={(e) => {
+        (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+          onClose();
+        }
+        (e.currentTarget as HTMLDivElement).dataset.bd = '0';
+      }}
+    >
       <div
         className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#161424] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -98,7 +109,7 @@ export const ReactiveModal: React.FC<ReactiveModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close Reactive hub"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] hover:bg-white/10 hover:text-white"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#9E99B8] touch-manipulation hover:bg-white/10 hover:text-white active:bg-white/15"
             >
               <X className="h-5 w-5" />
             </button>

@@ -190,8 +190,16 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
       {/* Expandable "Add shape" Vertical Bottom Sheet (Fit mode) */}
       {studioMode === 'fit' && isOpen && (
         <div
-          className="fixed inset-0 z-[55] flex flex-col justify-end bg-black/45"
-          onClick={onToggleAddSheet}
+          className="fixed inset-0 z-[55] flex flex-col justify-end bg-black/45 touch-manipulation"
+          onPointerDown={(e) => {
+            (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+              onToggleAddSheet();
+            }
+            (e.currentTarget as HTMLDivElement).dataset.bd = '0';
+          }}
         >
           <aside
             style={{ height: `${sheetHeightVh}vh` }}
@@ -223,9 +231,9 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
                 type="button"
                 onClick={onToggleAddSheet}
                 aria-label="Close Add shape panel"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#9E99B8] hover:bg-white/5 hover:text-white"
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-[#9E99B8] touch-manipulation hover:bg-white/5 hover:text-white active:bg-white/10"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 

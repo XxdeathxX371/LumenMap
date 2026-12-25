@@ -138,7 +138,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const sceneRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const close = (e: MouseEvent) => {
+    const close = (e: PointerEvent) => {
       const target = e.target as Node;
       if (menuRef.current && !menuRef.current.contains(target)) setMenuOpen(false);
       if (folderRef.current && !folderRef.current.contains(target)) setFolderOpen(false);
@@ -155,10 +155,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         setConfirmDeleteSceneId(null);
       }
     };
-    document.addEventListener('mousedown', close);
+    document.addEventListener('pointerdown', close);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', close);
+      document.removeEventListener('pointerdown', close);
       document.removeEventListener('keydown', onKey);
     };
   }, []);
@@ -474,7 +474,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-white hover:bg-white/5"
               >
                 <Save className="h-3.5 w-3.5 text-[#34D399]" />
-                Save Project (.json)
+                Save Project
               </button>
               <button
                 type="button"

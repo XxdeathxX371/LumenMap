@@ -92,6 +92,7 @@ import { SketchAnimationModal } from './components/SketchAnimationModal';
 import { GeneralSettingsView } from './components/GeneralSettingsView';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { SavedProjectsModal } from './components/SavedProjectsModal';
+import { SaveProjectModal } from './components/SaveProjectModal';
 import { ShowDeckModal } from './components/ShowDeckModal';
 import { SplashScreen } from './components/SplashScreen';
 import { CanvasMappingOverlay } from './components/CanvasMappingOverlay';
@@ -105,6 +106,7 @@ import { getShapeVisualBackdrop, PlayModeDock } from './components/PlayModeDock'
 import { ReactiveModal } from './components/ReactiveModal';
 import { TimelineModal } from './components/TimelineModal';
 import { MappingBackgroundDrawer } from './components/MappingBackgroundDrawer';
+import { SplitKeystonePack } from './components/SplitKeystonePack';
 import {
   DEFAULT_VIEW_ZOOM,
   EditorViewZoom,
@@ -120,7 +122,7 @@ const IS_PROJECTOR_FEED_MODE =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('projector') === '1';
 const MAX_HISTORY = 40;
-const MAX_RECENT = 8;
+const MAX_RECENT = 24;
 
 export function cleanupVideoElement(videoEl: HTMLVideoElement | null) {
   if (!videoEl) return;
@@ -337,7 +339,19 @@ function normalizeProject(raw: Partial<ProjectData>): ProjectData {
     recentVisuals: Array.isArray(raw.recentVisuals)
       ? raw.recentVisuals
       : ['shape_aware_neon', 'tunnel_vortex', 'synthwave_grid'],
-    settings: { ...DEFAULT_STUDIO_SETTINGS, ...(raw.settings ?? {}) },
+    settings: {
+      ...DEFAULT_STUDIO_SETTINGS,
+      ...(raw.settings ?? {}),
+      keystonePackPos:
+        raw.settings?.keystonePackPos &&
+        Number.isFinite(raw.settings.keystonePackPos.x) &&
+        Number.isFinite(raw.settings.keystonePackPos.y)
+          ? {
+              x: Math.max(0, Math.min(1, raw.settings.keystonePackPos.x)),
+              y: Math.max(0, Math.min(1, raw.settings.keystonePackPos.y)),
+            }
+          : undefined,
+    },
     projector,
     keystone: {
       ...rawKs,
@@ -411,6 +425,7 @@ export default function App() {
   const [visualModalOpen, setVisualModalOpen] = useState(false);
   const [sketchModalOpen, setSketchModalOpen] = useState(false);
   const [savedProjectsOpen, setSavedProjectsOpen] = useState(false);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [studioMode, setStudioMode] = useState<StudioMode>('fit');
 
   const [past, setPast] = useState<ProjectData[]>([]);
@@ -2195,12 +2210,20 @@ export default function App() {
   const handleSetSecondaryOrientation = useCallback(
     (nextOrient: SecondaryDisplayOrientation) => {
       if (nextOrient === 'auto') {
-        handleUpdateSettings({ secondaryOrientation: 'auto', secondaryProjectorPosition: 'auto' });
+        handleUpdateSettings({
+          secondaryOrientation: 'auto',
+          secondaryProjectorPosition: 'auto',
+          splitPreviewOrientation: undefined,
+        });
         showToast('Secondary display: Auto');
       } else if (nextOrient === 'landscape') {
         const nextPos: SecondaryProjectorPosition =
           secondaryProjectorPosition === 'left' ? 'left' : 'right';
-        handleUpdateSettings({ secondaryOrientation: 'landscape', secondaryProjectorPosition: nextPos });
+        handleUpdateSettings({
+          secondaryOrientation: 'landscape',
+          secondaryProjectorPosition: nextPos,
+          splitPreviewOrientation: 'side_by_side',
+        });
         showToast(
           nextPos === 'left'
             ? 'Landscape Split: Projector Left · Editor Right'
@@ -2209,7 +2232,11 @@ export default function App() {
       } else {
         const nextPos: SecondaryProjectorPosition =
           secondaryProjectorPosition === 'bottom' ? 'bottom' : 'top';
-        handleUpdateSettings({ secondaryOrientation: 'portrait', secondaryProjectorPosition: nextPos });
+        handleUpdateSettings({
+          secondaryOrientation: 'portrait',
+          secondaryProjectorPosition: nextPos,
+          splitPreviewOrientation: 'stacked',
+        });
         showToast(
           nextPos === 'bottom'
             ? 'Portrait Split: Editor Top · Projector Bottom'
@@ -2228,7 +2255,17 @@ export default function App() {
           : pos === 'top' || pos === 'bottom'
             ? 'portrait'
             : 'auto';
-      handleUpdateSettings({ secondaryProjectorPosition: pos, secondaryOrientation: nextOrient });
+      const nextSplitOrient =
+        pos === 'left' || pos === 'right'
+          ? 'side_by_side'
+          : pos === 'top' || pos === 'bottom'
+            ? 'stacked'
+            : undefined;
+      handleUpdateSettings({
+        secondaryProjectorPosition: pos,
+        secondaryOrientation: nextOrient,
+        splitPreviewOrientation: nextSplitOrient,
+      });
       const label =
         pos === 'right'
           ? 'Editor Left · Projector Right'
@@ -3139,18 +3176,94 @@ export default function App() {
     managedBlobUrlsRef.current.clear();
   }, []);
 
-  // Save / Load JSON
-  const handleSaveJson = useCallback(() => {
-    recordRecentProject(project);
-    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+  // Save / Save As / Rename / Delete / Export JSON
+  const downloadProjectFile = useCallback((proj: ProjectData, customName?: string) => {
+    const base = (customName ?? proj.name ?? 'lumenmap-scene')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'lumenmap-scene';
+    const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `lumenmap-scene.json`;
+    a.download = `${base}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Saved lumenmap-scene.json');
-  }, [project, recordRecentProject, showToast]);
+    showToast(`Exported ${base}.json`);
+  }, [showToast]);
+
+  const handleExportProjectJson = useCallback(
+    (name?: string) => {
+      downloadProjectFile(project, name);
+    },
+    [downloadProjectFile, project],
+  );
+
+  const handleExportRecentProject = useCallback(
+    (entry: RecentProjectEntry) => {
+      downloadProjectFile(entry.data, entry.name);
+    },
+    [downloadProjectFile],
+  );
+
+  const handleSaveCurrentProject = useCallback(
+    (rawName: string) => {
+      const name = rawName.trim() || 'Untitled Project';
+      const nowIso = new Date().toISOString();
+      const id =
+        project.id ||
+        `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const updated: ProjectData = { ...project, id, name, updatedAt: nowIso };
+      projectRef.current = updated;
+      setProject(updated);
+      recordRecentProject(updated, name);
+      showToast(`Saved "${name}"`);
+    },
+    [project, recordRecentProject, showToast],
+  );
+
+  const handleSaveAsProject = useCallback(
+    (rawName: string) => {
+      const name = rawName.trim() || 'Untitled Project';
+      const nowIso = new Date().toISOString();
+      const newId = `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const copy: ProjectData = {
+        ...(JSON.parse(JSON.stringify(project)) as ProjectData),
+        id: newId,
+        name,
+        updatedAt: nowIso,
+      };
+      projectRef.current = copy;
+      setProject(copy);
+      recordRecentProject(copy, name);
+      showToast(`Saved as "${name}"`);
+    },
+    [project, recordRecentProject, showToast],
+  );
+
+  const handleRenameCurrentProject = useCallback(
+    (rawName: string) => {
+      const name = rawName.trim() || 'Untitled Project';
+      const nowIso = new Date().toISOString();
+      const updated: ProjectData = { ...project, name, updatedAt: nowIso };
+      projectRef.current = updated;
+      setProject(updated);
+      setRecentProjects((prev) =>
+        prev.map((p) =>
+          p.id === updated.id
+            ? { ...p, name, updatedAt: nowIso, data: { ...p.data, name, updatedAt: nowIso } }
+            : p,
+        ),
+      );
+      showToast(`Renamed to "${name}"`);
+    },
+    [project, showToast],
+  );
+
+  const handleSaveJson = useCallback(() => {
+    setSaveModalOpen(true);
+  }, []);
 
   const stopLiveVideoIfActive = useCallback(() => {
     if (liveVideoStream) {
@@ -3472,23 +3585,43 @@ export default function App() {
   );
 
   const handleRenameRecentProject = useCallback((id: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    const nowIso = new Date().toISOString();
     setRecentProjects((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, name: newName, data: { ...p.data, name: newName } } : p)),
+      prev.map((p) =>
+        p.id === id
+          ? { ...p, name: trimmed, updatedAt: nowIso, data: { ...p.data, name: trimmed, updatedAt: nowIso } }
+          : p,
+      ),
     );
-  }, []);
+    if (projectRef.current.id === id) {
+      const synced: ProjectData = { ...projectRef.current, name: trimmed, updatedAt: nowIso };
+      projectRef.current = synced;
+      setProject(synced);
+    }
+    showToast(`Renamed to "${trimmed}"`);
+  }, [showToast]);
 
   const handleDuplicateRecentProject = useCallback(
     (entry: RecentProjectEntry) => {
       const copyId = `${entry.id}_copy_${Date.now()}`;
+      const copyName = `${entry.name} (Copy)`;
+      const nowIso = new Date().toISOString();
       const copy: RecentProjectEntry = {
         ...entry,
         id: copyId,
-        name: `${entry.name} (Copy)`,
-        updatedAt: new Date().toISOString(),
-        data: { ...entry.data, id: copyId, name: `${entry.name} (Copy)` },
+        name: copyName,
+        updatedAt: nowIso,
+        data: {
+          ...(JSON.parse(JSON.stringify(entry.data)) as ProjectData),
+          id: copyId,
+          name: copyName,
+          updatedAt: nowIso,
+        },
       };
-      setRecentProjects((prev) => [copy, ...prev]);
-      showToast('Project duplicated');
+      setRecentProjects((prev) => [copy, ...prev].slice(0, MAX_RECENT));
+      showToast(`Duplicated "${entry.name}"`);
     },
     [showToast],
   );
@@ -4004,6 +4137,9 @@ export default function App() {
           recentProjects={recentProjects}
           onNewProject={handleNewProject}
           onOpenRecentProject={handleOpenRecentProject}
+          onRenameRecentProject={handleRenameRecentProject}
+          onDuplicateRecentProject={handleDuplicateRecentProject}
+          onExportRecentProject={handleExportRecentProject}
           onDeleteRecentProject={handleDeleteRecentProject}
           onImportProjectJson={() => fileLoadInputRef.current?.click()}
           onOpenConnectProjector={handleOpenConnectModal}
@@ -4102,32 +4238,24 @@ export default function App() {
                           ? { width: edPct }
                           : { height: edPct }
                         : undefined;
-                    const anyEditorOverlayOpen =
-                      topMenuOpen ||
-                      addSheetOpen ||
-                      backgroundDrawerOpen ||
-                      activeBuilder !== 'none' ||
+                    const anyBlockingModalOpen =
                       settingsOpen ||
-                      mobileInspectorOpen ||
                       visualModalOpen ||
                       sketchModalOpen ||
                       savedProjectsOpen ||
+                      saveModalOpen ||
                       connectModalOpen ||
                       libraryOpen ||
                       showDeckOpen ||
                       reactiveOpen ||
                       timelineOpen;
-
-                    const splitPillStyle: React.CSSProperties | undefined =
-                      outputViewMode === 'split'
-                        ? splitPlacement === 'right'
-                          ? { right: 0, width: projPct, bottom: 'calc(max(0.875rem, env(safe-area-inset-bottom, 0px) + 0.5rem) + 52px)' }
-                          : splitPlacement === 'left'
-                            ? { left: 0, width: projPct, bottom: 'calc(max(0.875rem, env(safe-area-inset-bottom, 0px) + 0.5rem) + 52px)' }
-                            : splitPlacement === 'top'
-                              ? { left: 0, right: 0, top: projPct, transform: 'translateY(calc(-100% - 46px))' }
-                              : { left: 0, right: 0, bottom: 'calc(max(0.875rem, env(safe-area-inset-bottom, 0px) + 0.5rem) + 52px)' }
-                        : undefined;
+                    const anyEditorOverlayOpen =
+                      topMenuOpen ||
+                      addSheetOpen ||
+                      backgroundDrawerOpen ||
+                      activeBuilder !== 'none' ||
+                      mobileInspectorOpen ||
+                      anyBlockingModalOpen;
 
                     return (
                       <>
@@ -4214,166 +4342,34 @@ export default function App() {
                           onReportVideoClock={(shapeId, timeSec) => {
                             controllerVideoClocksRef.current[shapeId] = timeSec;
                           }}
+                          paused={anyBlockingModalOpen}
                           videoElementRef={videoRef}
                         />
                         </div>
 
-                        {/* Secondary Display quick controls (hidden by default; toggle in Settings → Show Keystone Controls) */}
-                        {!isPresenting && outputViewMode === 'split' && Boolean(settings.showKeystoneControls) && !anyEditorOverlayOpen && (
-                          <div
-                            onPointerDown={(e) => e.stopPropagation()}
-                            style={splitPillStyle}
-                            className="pointer-events-none absolute z-[22] flex justify-center px-1.5"
-                          >
-                            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-[#1a172a]/92 p-1 shadow-xl backdrop-blur-md">
-                              <div className="flex items-center rounded-full bg-white/[0.06] p-0.5">
-                                {(
-                                  [
-                                    { id: 'landscape', label: 'Land' },
-                                    { id: 'portrait', label: 'Port' },
-                                  ] as const
-                                ).map((opt) => {
-                                  const active =
-                                    opt.id === 'landscape'
-                                      ? splitLayout === 'horizontal'
-                                      : splitLayout === 'vertical';
-                                  return (
-                                    <button
-                                      key={opt.id}
-                                      type="button"
-                                      onClick={() => handleSetSecondaryOrientation(opt.id)}
-                                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                                        active
-                                          ? 'bg-[#8B7CF6] text-white'
-                                          : 'text-[#9E99B8] hover:text-white'
-                                      }`}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <div className="flex items-center rounded-full bg-white/[0.06] p-0.5">
-                                {(
-                                  [
-                                    { id: 'left', label: 'L' },
-                                    { id: 'right', label: 'R' },
-                                    { id: 'top', label: 'T' },
-                                    { id: 'bottom', label: 'B' },
-                                  ] as const
-                                ).map((pos) => {
-                                  const active = splitPlacement === pos.id;
-                                  return (
-                                    <button
-                                      key={pos.id}
-                                      type="button"
-                                      title={`Projector on ${pos.id}`}
-                                      onClick={() => handleSetSecondaryPosition(pos.id)}
-                                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                                        active
-                                          ? 'bg-[#34D399] text-[#161424]'
-                                          : 'text-[#9E99B8] hover:text-white'
-                                      }`}
-                                    >
-                                      {pos.label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setEditKeystonePins((v) => !v)}
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                                  editKeystonePins
-                                    ? 'bg-[#34D399] text-[#161424]'
-                                    : 'text-[#d5d0eb] hover:bg-white/10 hover:text-white'
-                                }`}
-                              >
-                                {editKeystonePins ? 'Done' : 'Keystone'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOutputViewMode('editor');
-                                  setEditKeystonePins(false);
-                                  setToolMode('move');
-                                }}
-                                aria-label="Exit Secondary Display"
-                                className="flex h-6 items-center gap-1 rounded-full bg-white/10 px-2 text-[10px] font-semibold text-white hover:bg-white/20"
-                              >
-                                <X className="h-3 w-3" />
-                                <span>Exit</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Compact Split Preview Quick Controls (scoped strictly inside the Output pane) */}
+                        {/* Draggable Keystone pack controls (hideable & freely draggable anywhere inside the projector screen) */}
                         {!isPresenting && outputViewMode === 'split' && !anyEditorOverlayOpen && (
-                          <div
-                            onPointerDown={(e) => e.stopPropagation()}
-                            style={
-                              splitPlacement === 'left'
-                                ? { left: 0, width: projPct, bottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }
-                                : splitPlacement === 'right'
-                                  ? { right: 0, width: projPct, bottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }
-                                  : splitPlacement === 'top'
-                                    ? { left: 0, right: 0, top: projPct, transform: 'translateY(calc(-100% - 6px))' }
-                                    : { left: 0, right: 0, bottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }
-                            }
-                            className="pointer-events-none absolute z-[21] flex justify-center overflow-hidden px-1.5"
-                          >
-                            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-white/10 bg-[#14111d]/88 p-1 shadow-lg backdrop-blur-md">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = splitLayout === 'horizontal' ? 'stacked' : 'side_by_side';
-                                  handleUpdateSettings({
-                                    splitPreviewOrientation: next,
-                                    secondaryProjectorPosition: next === 'stacked' ? 'top' : 'left',
-                                    secondaryOrientation: next === 'stacked' ? 'portrait' : 'landscape',
-                                  });
-                                }}
-                                title="Toggle Side-by-Side / Stacked"
-                                className="rounded-lg bg-white/[0.06] px-2 py-1 text-[10px] font-semibold text-[#d5d0eb] hover:bg-white/15 hover:text-white"
-                              >
-                                {splitLayout === 'horizontal' ? 'Out | Ed' : 'Stacked'}
-                              </button>
-                              <div className="flex items-center rounded-lg bg-white/[0.06] p-0.5">
-                                {(['50/50', '40/60', '60/40'] as const).map((r) => (
-                                  <button
-                                    key={r}
-                                    type="button"
-                                    onClick={() => handleUpdateSettings({ splitPreviewRatio: r })}
-                                    className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors ${
-                                      splitPreviewRatioPreset === r
-                                        ? 'bg-[#8B7CF6] text-white'
-                                        : 'text-[#9E99B8] hover:text-white'
-                                    }`}
-                                  >
-                                    {r}
-                                  </button>
-                                ))}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateSettings({
-                                    splitPreviewEditorBar:
-                                      splitPreviewEditorBar === 'auto_hide' ? 'compact_dock' : 'auto_hide',
-                                  })
-                                }
-                                title="Toggle Editor Bar in Split Mode"
-                                className={`rounded-lg px-2 py-1 text-[10px] font-semibold transition-colors ${
-                                  splitPreviewEditorBar === 'auto_hide'
-                                    ? 'bg-[#34D399]/20 text-[#34D399]'
-                                    : 'bg-white/[0.06] text-[#d5d0eb] hover:text-white'
-                                }`}
-                              >
-                                {splitPreviewEditorBar === 'auto_hide' ? 'Bar: Hide' : 'Bar: Dock'}
-                              </button>
-                            </div>
-                          </div>
+                          <SplitKeystonePack
+                            stageSize={stageBoxSize}
+                            splitPlacement={splitPlacement}
+                            splitEditorRatio={activeSplitEditorRatio}
+                            outputAspectPreset={settings.outputAspectPreset}
+                            splitLayout={splitLayout}
+                            editKeystonePins={editKeystonePins}
+                            showKeystoneControls={Boolean(settings.showKeystoneControls)}
+                            keystonePackPos={settings.keystonePackPos}
+                            onSetSecondaryOrientation={handleSetSecondaryOrientation}
+                            onSetSecondaryPosition={handleSetSecondaryPosition}
+                            onToggleKeystonePins={() => setEditKeystonePins((v) => !v)}
+                            onHideKeystonePack={() => handleUpdateSettings({ showKeystoneControls: false })}
+                            onShowKeystonePack={() => handleUpdateSettings({ showKeystoneControls: true })}
+                            onExitSplit={() => {
+                              setOutputViewMode('editor');
+                              setEditKeystonePins(false);
+                              setToolMode('move');
+                            }}
+                            onChangeKeystonePackPos={(pos) => handleUpdateSettings({ keystonePackPos: pos })}
+                          />
                         )}
 
                         {directMappingActive && (
@@ -4729,8 +4725,16 @@ export default function App() {
                 {/* Mobile / Drawer Inspector (with Panel Size slider + edge drag handle) */}
                 {!isPresenting && mobileInspectorOpen && (
                   <div
-                    className="fixed inset-0 z-[55] flex justify-end bg-black/35"
-                    onClick={() => setMobileInspectorOpen(false)}
+                    className="fixed inset-0 z-[55] flex justify-end bg-black/35 touch-manipulation"
+                    onPointerDown={(e) => {
+                      (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
+                    }}
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget && (e.currentTarget as HTMLDivElement).dataset.bd === '1') {
+                        setMobileInspectorOpen(false);
+                      }
+                      (e.currentTarget as HTMLDivElement).dataset.bd = '0';
+                    }}
                   >
                     <div
                       onClick={(e) => e.stopPropagation()}
@@ -4931,6 +4935,22 @@ export default function App() {
         onDeleteProject={handleDeleteRecentProject}
         onExportArchive={handleExportArchive}
         onImportArchive={handleImportArchive}
+      />
+
+      {/* In-App Save Project Confirm Modal (Save / Save As / Rename / Delete / Optional JSON Export) */}
+      <SaveProjectModal
+        isOpen={saveModalOpen}
+        onClose={() => setSaveModalOpen(false)}
+        project={project}
+        isSavedInRecents={recentProjects.some((p) => p.id === project.id)}
+        onSave={handleSaveCurrentProject}
+        onSaveAs={handleSaveAsProject}
+        onRename={handleRenameCurrentProject}
+        onDelete={() => {
+          if (project.id) handleDeleteRecentProject(project.id);
+        }}
+        onExportJson={handleExportProjectJson}
+        onOpenSavedProjects={() => setSavedProjectsOpen(true)}
       />
 
       {/* Live Show Deck, MIDI Mapping & Throw Calculator */}

@@ -96,6 +96,7 @@ interface ProjectionStageProps {
   syncAsReceiver?: boolean;
   remoteVideoClockRef?: React.RefObject<Record<string, { anchorTimeSec: number; anchorEpochMs: number; syncNonce?: number }>>;
   onReportVideoClock?: (shapeId: string, timeSec: number) => void;
+  paused?: boolean;
 }
 
 export function getAspectPresetRatio(preset?: StudioSettings['outputAspectPreset']): number | null {
@@ -436,6 +437,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
   syncAsReceiver = false,
   remoteVideoClockRef,
   onReportVideoClock,
+  paused = false,
 }) => {
   const resolvedPlacement: 'top' | 'bottom' | 'left' | 'right' =
     splitPlacement ?? (splitLayout === 'vertical' ? 'top' : 'right');
@@ -475,6 +477,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
     splitEditorRatio,
     secondaryOrientation,
     syncAsReceiver,
+    paused,
     onReportVideoClock,
     onSelectShape,
     onTransformCommit,
@@ -508,6 +511,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
     splitEditorRatio,
     secondaryOrientation,
     syncAsReceiver,
+    paused,
     onReportVideoClock,
     onSelectShape,
     onTransformCommit,
@@ -1718,8 +1722,20 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 
     const tick = () => {
       if (disposed) return;
-      const elapsed = clock.getElapsedTime();
       const state = propsRef.current;
+      if (state.paused) {
+        timeoutId = window.setTimeout(() => {
+          if (!disposed) {
+            if (isSoftwareGl) {
+              tick();
+            } else {
+              rafId = requestAnimationFrame(tick);
+            }
+          }
+        }, 180);
+        return;
+      }
+      const elapsed = clock.getElapsedTime();
 
       const fullW = Math.max(container.clientWidth, 1);
       const fullH = Math.max(container.clientHeight, 1);
@@ -2327,8 +2343,21 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         const isSplit = outputViewMode === 'split' && Boolean(activeSplitGeom);
         const edW = isSplit && activeSplitGeom ? activeSplitGeom.edW : 999;
         const edH = isSplit && activeSplitGeom ? activeSplitGeom.edH : 999;
+        const placement = activeSplitGeom?.placement;
+        const narrowPane = isSplit && edW < 270;
         const compactEmpty = isSplit && (edW < 340 || edH < 300);
-        const dockOffsetPx = isSplit && autoHideSplitEditorBar ? 14 : compactEmpty ? 64 : 74;
+        const dockAtEditorBottom = !isSplit || placement !== 'bottom';
+        const dockOffsetPx = !dockAtEditorBottom
+          ? 20
+          : isSplit && autoHideSplitEditorBar
+            ? 14
+            : compactEmpty
+              ? 82
+              : 86;
+        const leftClearPx = isSplit && placement === 'left' ? 18 : 12;
+        const rightClearPx = isSplit && placement === 'right' ? 18 : 12;
+        const topClearPx = isSplit && placement !== 'top' ? 54 : 16;
+
         return (
           <div
             style={{
@@ -2340,15 +2369,22 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
                     height: activeSplitGeom.edH,
                   }
                 : {}),
-              paddingBottom: `calc(var(--lumen-editor-bar-margin, 12px) + env(safe-area-inset-bottom, 0px) + ${dockOffsetPx}px)`,
-              paddingLeft: 'var(--lumen-editor-bar-margin, 12px)',
-              paddingRight: 'var(--lumen-editor-bar-margin, 12px)',
+              paddingTop: `${topClearPx}px`,
+              paddingBottom: dockAtEditorBottom
+                ? `calc(var(--lumen-editor-bar-margin, 12px) + env(safe-area-inset-bottom, 0px) + ${dockOffsetPx}px)`
+                : '18px',
+              paddingLeft: `${leftClearPx}px`,
+              paddingRight: `${rightClearPx}px`,
             }}
-            className={`pointer-events-none absolute z-20 flex flex-col items-end justify-end overflow-hidden text-right ${
-              isSplit ? '' : 'inset-0'
-            }`}
+            className={`pointer-events-none absolute z-20 flex flex-col overflow-hidden ${
+              narrowPane
+                ? 'items-center justify-end text-center'
+                : dockAtEditorBottom
+                  ? 'items-end justify-end text-right'
+                  : 'items-center justify-center text-center'
+            } ${isSplit ? '' : 'inset-0'}`}
           >
-            <div className="max-w-full pr-1">
+            <div className={narrowPane ? 'max-w-[200px]' : 'max-w-full pr-1'}>
               <h3
                 className={`font-bold tracking-tight text-white ${
                   compactEmpty ? 'text-sm leading-snug' : 'text-lg sm:text-xl'
@@ -2356,19 +2392,23 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
               >
                 {studioMode === 'play' ? 'Add your first visual' : 'Add your first shape'}
               </h3>
-              {edH >= 200 && (
+              {edH >= 175 && (
                 <p
-                  className={`mt-1 max-w-[300px] leading-relaxed text-zinc-400 ${
-                    compactEmpty ? 'text-[11px]' : 'text-xs'
+                  className={`mt-1 leading-relaxed text-zinc-400 ${
+                    narrowPane ? 'text-[11px] leading-snug' : compactEmpty ? 'max-w-[240px] text-[11px]' : 'max-w-[300px] text-xs'
                   }`}
                 >
-                  {studioMode === 'play'
-                    ? 'Visuals play inside your mapped shapes. Start with a shader, video or image.'
-                    : 'Tap the purple + button below to map a Square, Circle, Text, PNG, or Depth Surface.'}
+                  {narrowPane || edH < 245
+                    ? studioMode === 'play'
+                      ? 'Tap + or Visuals below'
+                      : 'Tap + below to map'
+                    : studioMode === 'play'
+                      ? 'Visuals play inside your mapped shapes. Start with a shader, video or image.'
+                      : 'Tap the purple + button below to map a Square, Circle, Text, PNG, or Depth Surface.'}
                 </p>
               )}
             </div>
-            {!(isSplit && autoHideSplitEditorBar) && (
+            {dockAtEditorBottom && !(isSplit && autoHideSplitEditorBar) && !narrowPane && (
               <div
                 aria-hidden="true"
                 className="mt-1 flex w-10 items-center justify-center text-base font-medium text-[#9d7bfa]/90"
