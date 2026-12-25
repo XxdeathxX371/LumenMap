@@ -392,7 +392,10 @@ export const SelectVisualModal: React.FC<SelectVisualModalProps> = ({
       >
 
       <div
-        style={{ height: `${sheetHeightVh}vh` }}
+        style={{
+          height: `${sheetHeightVh}vh`,
+          maxHeight: 'calc(100dvh - env(safe-area-inset-top, 0px) - 12px)',
+        }}
         onClick={(e) => e.stopPropagation()}
         className={`flex w-full flex-col rounded-t-3xl border-t border-white/15 bg-[#161424] text-[#F1EFFA] shadow-2xl ${
           isDraggingSheet ? '' : 'transition-[height] duration-150 ease-out'

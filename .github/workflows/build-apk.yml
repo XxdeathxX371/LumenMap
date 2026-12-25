@@ -6,6 +6,10 @@ on:
       - '**'
   workflow_dispatch:
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -24,21 +28,47 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Prepare Android SDK & licenses
+      - name: Resolve Android SDK path
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+
+      - name: Cache Android SDK 36 components
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-36
+            ${{ env.ANDROID_HOME }}/build-tools/36.0.0
+            ${{ env.ANDROID_HOME }}/licenses
+          key: android-sdk-36-${{ runner.os }}-v1
+
+      - name: Prepare Android SDK & licenses
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1)"
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+            MISSING=""
+            [ -d "$ANDROID_HOME/platform-tools" ] || MISSING="$MISSING platform-tools"
+            [ -d "$ANDROID_HOME/platforms/android-36" ] || MISSING="$MISSING platforms;android-36"
+            [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || MISSING="$MISSING build-tools;36.0.0"
+            if [ -n "$MISSING" ]; then
+              "$SDKMANAGER" $MISSING
+            fi
           fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Node dependencies
+        id: cache-node
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package.json', 'bun.lock') }}
+
       - name: Install dependencies
+        if: steps.cache-node.outputs.cache-hit != 'true'
         run: npm install --no-audit --no-fund
 
       - name: Sync web build and native bridge to Android
@@ -49,7 +79,7 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --parallel --build-cache
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

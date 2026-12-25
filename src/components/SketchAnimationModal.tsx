@@ -472,17 +472,22 @@ export const SketchAnimationModal: React.FC<SketchAnimationModalProps> = ({
       {screen === 'list' ? (
         /* ---------- ENTRY & PREVIOUS SKETCHES SCREEN ---------- */
         <>
-          <header className="pt-safe flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#161424] px-4">
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Sketch Animation"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] hover:bg-white/10"
-            >
-              <X className="h-5 w-5" />
-            </button>
-            <h2 className="text-base font-semibold text-white">Sketch Animation</h2>
-            <div className="w-10" />
+          <header
+            style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+            className="shrink-0 border-b border-white/[0.08] bg-[#161424] pb-1.5"
+          >
+            <div className="flex h-14 items-center justify-between px-4">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close Sketch Animation"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] touch-manipulation hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              <h2 className="text-base font-semibold text-white">Sketch Animation</h2>
+              <div className="w-10" />
+            </div>
           </header>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
@@ -568,57 +573,62 @@ export const SketchAnimationModal: React.FC<SketchAnimationModalProps> = ({
         /* ---------- SKETCH ANIMATION EDITOR ---------- */
         <>
           {/* Top Bar: X, Settings, Undo, Redo, green Done */}
-          <header className="pt-safe flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#161424] px-3">
-            <div className="flex items-center gap-1">
+          <header
+            style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+            className="shrink-0 border-b border-white/[0.08] bg-[#161424] pb-1.5"
+          >
+            <div className="flex h-14 items-center justify-between gap-2 px-3">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setScreen('list');
+                  }}
+                  aria-label="Back to sketches"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] touch-manipulation hover:bg-white/10"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Animation settings"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-[#d5d0eb] touch-manipulation hover:bg-white/10 hover:text-white"
+                >
+                  <SlidersHorizontal className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={undoStack.length === 0}
+                  onClick={handleUndo}
+                  aria-label="Undo stroke"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white touch-manipulation hover:bg-white/10 disabled:opacity-30"
+                >
+                  <Undo2 className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={redoStack.length === 0}
+                  onClick={handleRedo}
+                  aria-label="Redo stroke"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white touch-manipulation hover:bg-white/10 disabled:opacity-30"
+                >
+                  <Redo2 className="h-5 w-5" />
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setScreen('list');
-                }}
-                aria-label="Back to sketches"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] hover:bg-white/10"
+                onClick={handleDoneEditor}
+                className="h-9 rounded-xl bg-[#22C55E] px-4 text-xs font-bold text-[#052e16] shadow-md touch-manipulation transition-colors hover:bg-[#16a34a]"
               >
-                <X className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                aria-label="Animation settings"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#d5d0eb] hover:bg-white/10 hover:text-white"
-              >
-                <SlidersHorizontal className="h-5 w-5" />
+                Done
               </button>
             </div>
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={undoStack.length === 0}
-                onClick={handleUndo}
-                aria-label="Undo stroke"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-white hover:bg-white/10 disabled:opacity-30"
-              >
-                <Undo2 className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                disabled={redoStack.length === 0}
-                onClick={handleRedo}
-                aria-label="Redo stroke"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-white hover:bg-white/10 disabled:opacity-30"
-              >
-                <Redo2 className="h-5 w-5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleDoneEditor}
-              className="h-9 rounded-xl bg-[#22C55E] px-4 text-xs font-bold text-[#052e16] shadow-md transition-colors hover:bg-[#16a34a]"
-            >
-              Done
-            </button>
           </header>
 
           {/* Tool Row */}

@@ -137,16 +137,21 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
       />
 
       {/* Header */}
-      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-white/[0.08] px-4 sm:px-6">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] hover:bg-white/10"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <h1 className="text-lg font-semibold text-white">General Settings</h1>
+      <header
+        style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 10px)' }}
+        className="shrink-0 border-b border-white/[0.08] bg-[#161424] pb-1"
+      >
+        <div className="flex h-14 items-center gap-3 px-4 sm:px-6">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] touch-manipulation hover:bg-white/10"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <h1 className="text-lg font-semibold text-white">General Settings</h1>
+        </div>
       </header>
 
       {/* Scrollable Body */}
@@ -476,6 +481,63 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             </h2>
             <div className={cardClass}>
               <div className="p-4 space-y-2">
+                <div className="text-sm font-medium text-white">Split Orientation</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['auto', 'landscape', 'portrait'] as const).map((orient) => {
+                    const currentOrient =
+                      settings.secondaryOrientation ??
+                      (settings.splitPreviewOrientation === 'stacked'
+                        ? 'portrait'
+                        : settings.splitPreviewOrientation === 'side_by_side'
+                          ? 'landscape'
+                          : 'auto');
+                    const active = currentOrient === orient;
+                    return (
+                      <button
+                        key={orient}
+                        type="button"
+                        onClick={() => {
+                          if (orient === 'auto') {
+                            onUpdateSettings({
+                              secondaryOrientation: 'auto',
+                              secondaryProjectorPosition: 'auto',
+                              splitPreviewOrientation: undefined,
+                            });
+                          } else if (orient === 'landscape') {
+                            const nextPos =
+                              settings.secondaryProjectorPosition === 'left' ? 'left' : 'right';
+                            onUpdateSettings({
+                              secondaryOrientation: 'landscape',
+                              secondaryProjectorPosition: nextPos,
+                              splitPreviewOrientation: 'side_by_side',
+                            });
+                          } else {
+                            const nextPos =
+                              settings.secondaryProjectorPosition === 'bottom' ? 'bottom' : 'top';
+                            onUpdateSettings({
+                              secondaryOrientation: 'portrait',
+                              secondaryProjectorPosition: nextPos,
+                              splitPreviewOrientation: 'stacked',
+                            });
+                          }
+                        }}
+                        className={`rounded-lg py-2 px-2 text-xs font-semibold capitalize transition-colors ${
+                          active
+                            ? 'bg-[#8B7CF6] text-white'
+                            : 'bg-[#161424] text-[#9E99B8] hover:text-white'
+                        }`}
+                      >
+                        {orient}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-[#9E99B8]">
+                  Switch Split Preview between Landscape (side-by-side), Portrait (stacked), or Auto.
+                </p>
+              </div>
+
+              <div className="p-4 space-y-2">
                 <div className="text-sm font-medium text-white">Split Position</div>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
@@ -486,12 +548,25 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                       { id: 'bottom', label: 'Bottom', orient: 'stacked', secOrient: 'portrait' },
                     ] as const
                   ).map((opt) => {
+                    const secOrient = settings.secondaryOrientation ?? 'auto';
+                    const secPos = settings.secondaryProjectorPosition ?? 'auto';
+                    const splitOrient = settings.splitPreviewOrientation;
                     const currentPos =
-                      settings.secondaryProjectorPosition && settings.secondaryProjectorPosition !== 'auto'
-                        ? settings.secondaryProjectorPosition
-                        : (settings.splitPreviewOrientation ?? 'side_by_side') === 'stacked'
-                          ? 'top'
-                          : 'left';
+                      splitOrient === 'stacked'
+                        ? secPos === 'bottom'
+                          ? 'bottom'
+                          : 'top'
+                        : splitOrient === 'side_by_side'
+                          ? secPos === 'right'
+                            ? 'right'
+                            : 'left'
+                          : secPos !== 'auto'
+                            ? secPos
+                            : secOrient === 'landscape'
+                              ? 'right'
+                              : secOrient === 'portrait'
+                                ? 'top'
+                                : 'auto';
                     const active = currentPos === opt.id;
                     return (
                       <button
