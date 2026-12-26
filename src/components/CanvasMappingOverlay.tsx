@@ -1090,11 +1090,13 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
 
       const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
       const cornerSnapRadius = isTouch ? 24 : 18;
+      const isFreeform = mappingStyle === 'freeform';
+      const allowCornerSnap = !isFreeform && Boolean(settings.snapCorners);
+      const isGridSnap = !isFreeform && (mappingStyle === 'grid' || Boolean(settings.snapGridEnabled));
 
       if (drag.kind === 'group_move') {
         const worldNow = screenToWorldZ0(sx, sy, camera, rect.width, rect.height);
         const sens = settings.touchSensitivity ?? 1;
-        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
         const gridPx = settings.snapGridSize ?? 16;
         const step = gridPx <= 8 ? 0.05 : gridPx <= 16 ? 0.1 : 0.2;
         let dx = (worldNow.x - drag.startWorld.x) * sens;
@@ -1103,7 +1105,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         let snapPt: Vec2 | null = null;
         let snapKey: string | null = null;
 
-        if (settings.snapCorners) {
+        if (allowCornerSnap) {
           const groupIds = new Set(drag.items.map((it) => it.id));
           const targets = collectNeighborScreenPoints(groupIds, rect.width, rect.height);
           if (targets.length > 0) {
@@ -1187,7 +1189,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       if (drag.kind === 'group_rotate') {
         const ang = Math.atan2(sy - drag.center.y, sx - drag.center.x);
         let degDelta = ((ang - drag.startAngle) * 180) / Math.PI;
-        if (mappingStyle === 'grid' || settings.snapGridEnabled) {
+        if (isGridSnap) {
           degDelta = Math.round(degDelta / 5) * 5;
         }
         const rad = (-degDelta * Math.PI) / 180;
@@ -1275,7 +1277,6 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
           return;
         }
 
-        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
         const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
         const axisThreshold = isTouch ? 12 : 9;
 
@@ -1288,11 +1289,11 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         let refX: Vec2 | undefined;
         let refY: Vec2 | undefined;
 
-        const targets = settings.snapCorners
+        const targets = allowCornerSnap
           ? collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height)
           : [];
 
-        if (settings.snapCorners) {
+        if (allowCornerSnap) {
           let bestDist = cornerSnapRadius;
           let snapX = sx;
           let snapY = sy;
@@ -1467,7 +1468,6 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       }
 
       if (drag.kind === 'vertex' && selectedShape.outlinePoints) {
-        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
         const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
         const axisThreshold = isTouch ? 12 : 9;
 
@@ -1482,7 +1482,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
 
         const centered = getOutlineCenteredLocalPoints(selectedShape.outlinePoints);
 
-        if (settings.snapCorners) {
+        if (allowCornerSnap) {
           const targets = collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height);
           let bestDist = cornerSnapRadius;
           let snapX = sx;
@@ -1637,7 +1637,6 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       if (drag.kind === 'move') {
         const worldNow = screenToWorldZ0(sx, sy, camera, rect.width, rect.height);
         const sens = settings.touchSensitivity ?? 1;
-        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
         const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
         let nx = drag.basePos.x + (worldNow.x - drag.startWorld.x) * sens;
         let ny = drag.basePos.y + (worldNow.y - drag.startWorld.y) * sens;
@@ -1646,7 +1645,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         let snapKey: string | null = null;
 
         // Flush corner-to-corner body snap when dragging a shape near another shape
-        if (settings.snapCorners && selectedShape.type !== 'cube' && selectedShape.type !== 'box') {
+        if (allowCornerSnap && selectedShape.type !== 'cube' && selectedShape.type !== 'box') {
           const targets = collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height);
           if (targets.length > 0) {
             const candidate: MappedShape = {
@@ -1723,7 +1722,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         const ang = Math.atan2(sy - drag.center.y, sx - drag.center.x);
         const degDelta = ((ang - drag.startAngle) * 180) / Math.PI;
         let nextZ = Math.round(drag.baseRotZ - degDelta);
-        if (mappingStyle === 'grid' || settings.snapGridEnabled) {
+        if (isGridSnap) {
           nextZ = Math.round(nextZ / 5) * 5;
         }
         didRecordDragRef.current = true;

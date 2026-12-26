@@ -2628,9 +2628,9 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       if (!box || box.width < 1 || box.height < 1) return;
       let nx = clampFinite((e.clientX - box.left) / box.width, -0.08, 1.08, 0.5);
       let ny = clampFinite((e.clientY - box.top) / box.height, -0.08, 1.08, 0.5);
-      const { keystone: curKeystone, settings: curSettings, onKeystoneChange: emitKeystone } =
+      const { keystone: curKeystone, settings: curSettings, mappingStyle: curMappingStyle, onKeystoneChange: emitKeystone } =
         propsRef.current;
-      if (curSettings.snapCorners) {
+      if (curSettings.snapCorners && curMappingStyle !== 'freeform') {
         const snapTargets = [0, 0.25, 0.5, 0.75, 1];
         for (const t of snapTargets) {
           if (Math.abs(nx - t) < 0.025) nx = t;
