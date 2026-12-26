@@ -7,24 +7,55 @@ import {
   Grid3X3,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
+  Minus,
   Move,
   Palette,
+  Pencil,
+  Pentagon,
   Plus,
   RotateCw,
   Scaling,
+  Settings2,
   SlidersHorizontal,
   Spline,
   Square,
+  Triangle,
   Waypoints,
   X,
 } from 'lucide-react';
-import { GizmoMode, ShapeType, StudioMode, TestPatternMode } from '../types/studio';
+import {
+  GizmoMode,
+  MappedShape,
+  ParametricShapeKind,
+  ShapeType,
+  StudioMode,
+  TestPatternMode,
+} from '../types/studio';
+import {
+  buildBuiltInQuickLayoutEntry,
+  getQuickLayoutBackground,
+  QUICK_RIG_LAYOUTS,
+  QuickLayoutEntry,
+  QuickRigId,
+} from '../data/livePresets';
+import { QuickLayoutManagerModal, QuickLayoutMiniPreview } from './QuickLayoutManagerModal';
 
 interface AddShapeSheetProps {
   studioMode: StudioMode;
   isOpen: boolean;
   onToggleAddSheet: () => void;
   onAddShape: (type: ShapeType) => void;
+  onAddParametricShape?: (kind: ParametricShapeKind) => void;
+  onAddQuickRig?: (rigId: QuickRigId) => void;
+  currentShapes?: MappedShape[];
+  selectedShapes?: MappedShape[];
+  customQuickLayouts?: QuickLayoutEntry[];
+  hiddenBuiltInRigs?: string[];
+  onSaveCustomQuickLayouts?: (next: QuickLayoutEntry[]) => void;
+  onSaveHiddenBuiltInRigs?: (next: string[]) => void;
+  onApplyQuickLayout?: (entry: QuickLayoutEntry) => void;
+  onNotify?: (msg: string) => void;
   onOpenMappingBackground: () => void;
   onOpenSelectVisual: () => void;
   toolMode: 'move' | 'warp';
@@ -38,6 +69,10 @@ interface AddShapeSheetProps {
   onToggleTestGrid: () => void;
   testPattern: TestPatternMode;
   onChangeTestPattern: (pattern: TestPatternMode) => void;
+  leftHandedMode?: boolean;
+  oneHandedMode?: boolean;
+  visualsLabel?: string;
+  addShapeLabel?: string;
 }
 
 const HollowBoxIcon: React.FC<{ className?: string }> = ({ className }) => (
@@ -98,6 +133,16 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
   isOpen,
   onToggleAddSheet,
   onAddShape,
+  onAddParametricShape,
+  onAddQuickRig,
+  currentShapes = [],
+  selectedShapes = [],
+  customQuickLayouts = [],
+  hiddenBuiltInRigs = [],
+  onSaveCustomQuickLayouts,
+  onSaveHiddenBuiltInRigs,
+  onApplyQuickLayout,
+  onNotify,
   onOpenMappingBackground,
   onOpenSelectVisual,
   toolMode,
@@ -111,9 +156,18 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
   onToggleTestGrid,
   testPattern,
   onChangeTestPattern,
+  leftHandedMode = false,
+  oneHandedMode = false,
+  visualsLabel,
+  addShapeLabel,
 }) => {
   const [sheetHeightVh, setSheetHeightVh] = React.useState(56);
   const [isDraggingSheet, setIsDraggingSheet] = React.useState(false);
+  const [layoutMgr, setLayoutMgr] = React.useState<{
+    open: boolean;
+    mode: 'manage' | 'create';
+    editId: string | null;
+  }>({ open: false, mode: 'manage', editId: null });
 
   React.useEffect(() => {
     if (!isOpen || studioMode !== 'fit') return;
@@ -203,7 +257,7 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
         >
           <aside
             style={{ height: `${sheetHeightVh}vh` }}
-            className={`relative mx-auto flex w-full max-w-2xl flex-col rounded-t-3xl border-t border-white/15 bg-[#242136] shadow-2xl sm:border-x ${
+            className={`lumen-spring-up relative mx-auto flex w-full max-w-2xl flex-col rounded-t-3xl border-t border-white/15 bg-[#242136] shadow-2xl sm:border-x ${
               isDraggingSheet ? '' : 'transition-[height] duration-150 ease-out'
             }`}
             onClick={(e) => e.stopPropagation()}
@@ -249,13 +303,142 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
                       onAddShape(type);
                       onToggleAddSheet();
                     }}
-                    className="flex min-h-[70px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/[0.06] bg-[#302c46] px-2 text-white transition-colors hover:border-[#8B7CF6]/70"
+                    className="flex min-h-[70px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/[0.06] bg-[#302c46] px-2 text-white transition-all hover:border-[#8B7CF6]/70 active:scale-95"
                   >
                     <Icon className="h-5 w-5" />
                     <span className="text-xs font-medium">{label}</span>
                   </button>
                 ))}
               </div>
+
+              {/* Parametric Shapes Row */}
+              {onAddParametricShape && (
+                <div className="mt-3.5">
+                  <div className="mb-2 flex items-center justify-between px-0.5">
+                    <span className="text-xs font-semibold text-white">More Shapes</span>
+                    <span className="text-[11px] text-[#948FB0]">Adjustable geometry</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
+                    {(
+                      [
+                        { kind: 'triangle' as ParametricShapeKind, label: 'Triangle', Icon: Triangle },
+                        { kind: 'polygon' as ParametricShapeKind, label: 'Polygon', Icon: Pentagon },
+                        { kind: 'arch' as ParametricShapeKind, label: 'Arch', Icon: Spline },
+                        { kind: 'ring' as ParametricShapeKind, label: 'Ring', Icon: Circle },
+                        { kind: 'ribbon' as ParametricShapeKind, label: 'Ribbon', Icon: Minus },
+                        { kind: 'grid_panel' as ParametricShapeKind, label: 'Grid Wall', Icon: LayoutGrid },
+                        { kind: 'frame' as ParametricShapeKind, label: 'Frame', Icon: Square },
+                      ] as const
+                    ).map(({ kind, label, Icon }) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => {
+                          onAddParametricShape(kind);
+                          onToggleAddSheet();
+                        }}
+                        className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-2xl border border-white/[0.06] bg-[#1e1b2e] px-1.5 text-[#F1EFFA] transition-all hover:border-[#34D399]/70 active:scale-95"
+                      >
+                        <Icon className="h-4 w-4 text-[#34D399]" />
+                        <span className="truncate text-[10px] font-medium">{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Rig Layouts (Custom + Built-in) */}
+              {(onAddQuickRig || onApplyQuickLayout) && (() => {
+                const visibleBuiltIns = QUICK_RIG_LAYOUTS
+                  .filter((r) => !hiddenBuiltInRigs.includes(r.id))
+                  .map((r) => buildBuiltInQuickLayoutEntry(r.id));
+                const allQuickLayouts = [...customQuickLayouts, ...visibleBuiltIns];
+                const canManage = Boolean(onSaveCustomQuickLayouts && onSaveHiddenBuiltInRigs);
+                return (
+                  <div className="mt-3.5">
+                    <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-xs font-semibold text-white">Quick Layouts</span>
+                      {canManage ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setLayoutMgr({ open: true, mode: 'create', editId: null })}
+                            className="flex items-center gap-1 rounded-lg border border-[#8B7CF6]/45 bg-[#8B7CF6]/15 px-2 py-1 text-[11px] font-medium text-white hover:bg-[#8B7CF6]/25"
+                          >
+                            <Plus className="h-3 w-3" />
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLayoutMgr({ open: true, mode: 'manage', editId: null })}
+                            className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#1e1b2e] px-2 py-1 text-[11px] font-medium text-[#d5d0eb] hover:border-white/25 hover:text-white"
+                          >
+                            <Settings2 className="h-3 w-3" />
+                            Manage
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[#948FB0]">One-tap rigs</span>
+                      )}
+                    </div>
+                    {allQuickLayouts.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          canManage && setLayoutMgr({ open: true, mode: 'manage', editId: null })
+                        }
+                        className="w-full rounded-xl border border-dashed border-white/15 bg-[#1e1b2e]/60 py-3 text-xs text-[#948FB0] hover:border-[#8B7CF6]/50 hover:text-white"
+                      >
+                        No layouts — tap to create or restore defaults
+                      </button>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {allQuickLayouts.map((entry) => (
+                          <div
+                            key={entry.id}
+                            style={{ background: getQuickLayoutBackground(entry) }}
+                            className="group relative overflow-hidden rounded-xl border border-white/10 transition-all hover:border-[#8B7CF6]/80 active:scale-[0.98]"
+                          >
+                            <div className="absolute inset-0 bg-black/38 transition-opacity group-hover:bg-black/26" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onApplyQuickLayout) {
+                                  onApplyQuickLayout(entry);
+                                } else if (entry.isBuiltIn && onAddQuickRig) {
+                                  onAddQuickRig(entry.id.replace(/^builtin_/, '') as QuickRigId);
+                                }
+                                onToggleAddSheet();
+                              }}
+                              className="relative z-10 flex w-full flex-col gap-1 p-2 text-left"
+                            >
+                              <QuickLayoutMiniPreview shapes={entry.shapes} className="h-7 w-full" />
+                              <div className="flex items-center justify-between gap-1 pr-5">
+                                <span className="truncate text-[11px] font-semibold text-white">
+                                  {entry.label}
+                                </span>
+                              </div>
+                            </button>
+                            {canManage && (
+                              <button
+                                type="button"
+                                aria-label={`Edit ${entry.label}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLayoutMgr({ open: true, mode: 'manage', editId: entry.id });
+                                }}
+                                className="absolute bottom-1.5 right-1.5 z-20 flex h-6 w-6 items-center justify-center rounded-md bg-black/40 text-white/80 hover:bg-black/65 hover:text-white"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 3 Shape & Alignment Cards */}
               <div className="mt-3 space-y-2 pb-4">
@@ -273,7 +456,7 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-semibold text-white">Transparent PNG</div>
                     <p className="text-[11px] leading-snug text-[#9E99B8]">
-                      Upload an alpha PNG as a mapping shape.
+                      Remove an image background automatically or manually.
                     </p>
                   </div>
                   <ChevronRight className="h-4 w-4 shrink-0 text-[#9E99B8]" />
@@ -362,11 +545,22 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
         </div>
       )}
 
-      {/* Contextual compact toolbar bottom-left (hidden when sheet open or unified dock active) */}
+      {/* Contextual compact toolbar (supports Left-Handed & One-Handed mobile reach) */}
       {!isOpen && !hideDock && (
-        <div className="pointer-events-none absolute bottom-5 left-3 right-20 z-30 flex flex-wrap items-center gap-1.5">
+        <div
+          style={{
+            bottom: oneHandedMode
+              ? 'calc(12px + env(safe-area-inset-bottom, 0px))'
+              : 'calc(20px + env(safe-area-inset-bottom, 0px))',
+          }}
+          className={`pointer-events-auto absolute z-30 flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible ${
+            leftHandedMode
+              ? 'right-3 left-[76px] justify-end'
+              : 'left-3 right-[76px]'
+          }`}
+        >
           {studioMode === 'fit' && hasSelectedShape && toolMode === 'move' && (
-            <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-[#242136] p-1 shadow-lg">
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-[#242136] p-1 shadow-lg">
               {(
                 [
                   { mode: 'translate' as GizmoMode, label: 'Move', Icon: Move },
@@ -395,7 +589,7 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
             <button
               type="button"
               onClick={onToggleToolMode}
-              className={`pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
                 toolMode === 'warp'
                   ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
                   : 'border-white/10 bg-[#242136] text-[#F1EFFA] hover:border-white/25'
@@ -409,16 +603,16 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
           <button
             type="button"
             onClick={onOpenSelectVisual}
-            className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-[#242136] px-3 text-xs font-medium text-[#F1EFFA] hover:border-[#8B7CF6]/70 whitespace-nowrap"
+            className="pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-[#242136] px-3 text-xs font-medium text-[#F1EFFA] hover:border-[#8B7CF6]/70 whitespace-nowrap"
           >
             <Palette className="h-3.5 w-3.5 text-[#8B7CF6]" />
-            <span>Visuals</span>
+            <span>{visualsLabel?.trim() || 'Visuals'}</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenInspector}
-            className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-[#242136] px-3 text-xs font-medium text-[#F1EFFA] hover:border-[#34D399]/60 whitespace-nowrap lg:hidden"
+            className="pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-[#242136] px-3 text-xs font-medium text-[#F1EFFA] hover:border-[#34D399]/60 whitespace-nowrap lg:hidden"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-[#34D399]" />
             <span>Inspector</span>
@@ -426,16 +620,48 @@ export const AddShapeSheet: React.FC<AddShapeSheetProps> = ({
         </div>
       )}
 
-      {/* Bottom-Right Floating Purple "+" FAB */}
+      {/* Floating Purple "+" FAB (mirrors to bottom-left in Left-Handed mode) */}
       {!hideDock && (
         <button
           type="button"
           onClick={studioMode === 'fit' ? onToggleAddSheet : onOpenSelectVisual}
-          aria-label={studioMode === 'fit' ? 'Add shape' : 'Add visual'}
-          className="absolute bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#6855D6] text-white shadow-xl transition-transform hover:scale-105 hover:bg-[#5B48C4]"
+          title={addShapeLabel?.trim() || (studioMode === 'fit' ? 'Add shape' : 'Add visual')}
+          aria-label={addShapeLabel?.trim() || (studioMode === 'fit' ? 'Add shape' : 'Add visual')}
+          style={{
+            bottom: oneHandedMode
+              ? 'calc(12px + env(safe-area-inset-bottom, 0px))'
+              : 'calc(20px + env(safe-area-inset-bottom, 0px))',
+          }}
+          className={`absolute z-30 flex items-center justify-center rounded-full bg-[#6855D6] text-white shadow-xl transition-transform hover:scale-105 hover:bg-[#5B48C4] ${
+            oneHandedMode ? 'h-12 w-12' : 'h-14 w-14'
+          } ${leftHandedMode ? 'left-4' : 'right-4'}`}
         >
-          <Plus className="h-7 w-7 stroke-[2.2]" />
+          <Plus className={oneHandedMode ? 'h-6 w-6 stroke-[2.2]' : 'h-7 w-7 stroke-[2.2]'} />
         </button>
+      )}
+
+      {onSaveCustomQuickLayouts && onSaveHiddenBuiltInRigs && (
+        <QuickLayoutManagerModal
+          isOpen={layoutMgr.open}
+          initialMode={layoutMgr.mode}
+          initialEditId={layoutMgr.editId}
+          onClose={() => setLayoutMgr((prev) => ({ ...prev, open: false }))}
+          currentShapes={currentShapes}
+          selectedShapes={selectedShapes}
+          customLayouts={customQuickLayouts}
+          hiddenBuiltInIds={hiddenBuiltInRigs}
+          onSaveCustomLayouts={onSaveCustomQuickLayouts}
+          onSaveHiddenBuiltInIds={onSaveHiddenBuiltInRigs}
+          onApplyLayout={(entry) => {
+            if (onApplyQuickLayout) {
+              onApplyQuickLayout(entry);
+            } else if (entry.isBuiltIn && onAddQuickRig) {
+              onAddQuickRig(entry.id.replace(/^builtin_/, '') as QuickRigId);
+            }
+            if (isOpen) onToggleAddSheet();
+          }}
+          onNotify={onNotify}
+        />
       )}
     </>
   );

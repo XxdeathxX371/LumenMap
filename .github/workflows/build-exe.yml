@@ -1,0 +1,66 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache root Node dependencies
+        id: cache-root-node
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: win-root-node-${{ hashFiles('package.json', 'bun.lock') }}
+
+      - name: Install root dependencies
+        if: steps.cache-root-node.outputs.cache-hit != 'true'
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Cache Electron dependencies
+        id: cache-electron-node
+        uses: actions/cache@v4
+        with:
+          path: electron/node_modules
+          key: win-electron-node-${{ hashFiles('electron/package.json') }}
+
+      - name: Install Electron dependencies
+        if: steps.cache-electron-node.outputs.cache-hit != 'true'
+        working-directory: electron
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows Installer & Portable EXE
+        working-directory: electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --publish never
+
+      - name: Upload Windows EXE Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumenMap-windows-exe
+          path: |
+            release/LumenMap-Setup-*.exe
+            release/LumenMap-Portable-*.exe
+          if-no-files-found: error
+          retention-days: 30

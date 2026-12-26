@@ -375,12 +375,32 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
     return null;
   }, [shape.isMask, shape.mediaDataUrl, shape.sketchAnimation, shape.sketchDataUrl, shape.videoDataUrl, shape.visualSource]);
 
+  const focusClipPath = useMemo(() => {
+    if (!mediaPreview || !rendered.focus || rendered.focus.isMask || !rendered.focus.visible) {
+      return undefined;
+    }
+    const coords = rendered.focus.ptsStr
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((pair) => {
+        const [rawX, rawY] = pair.split(',').map(Number);
+        if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null;
+        const xPct = Math.max(0, Math.min(100, (rawX / vbW) * 100)).toFixed(2);
+        const yPct = Math.max(0, Math.min(100, (rawY / vbH) * 100)).toFixed(2);
+        return `${xPct}% ${yPct}%`;
+      })
+      .filter((v): v is string => Boolean(v));
+    if (coords.length < 3) return undefined;
+    return `polygon(${coords.join(', ')})`;
+  }, [mediaPreview, rendered.focus, vbH, vbW]);
+
+  const boxSizeClass = compact ? 'h-[26px] w-[36px] shrink-0' : 'h-[38px] w-[58px] shrink-0';
+
   const svg = (
     <svg
       viewBox={`0 0 ${vbW} ${vbH}`}
-      className={`${compact ? 'h-[26px] w-[36px] shrink-0' : 'h-[38px] w-[58px]'} ${
-        mediaPreview ? 'relative z-10' : ''
-      }`}
+      className={`h-full w-full ${mediaPreview ? 'relative z-10' : ''}`}
       aria-hidden="true"
     >
       {/* Non-selected sibling shapes in their real-time world positions */}
@@ -416,8 +436,8 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
             fill={
               rendered.focus.isMask
                 ? 'rgba(0,0,0,0.92)'
-                : mediaPreview
-                  ? 'rgba(0,0,0,0.08)'
+                : focusClipPath
+                  ? 'rgba(0,0,0,0.06)'
                   : active
                     ? '#FFFFFF'
                     : 'rgba(255,255,255,0.58)'
@@ -441,7 +461,7 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
               x2={b.x}
               y2={b.y}
               stroke={
-                mediaPreview
+                focusClipPath
                   ? 'rgba(255,255,255,0.65)'
                   : active
                     ? '#161424'
@@ -455,28 +475,38 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
     </svg>
   );
 
-  const mediaBackdrop = mediaPreview ? (
-    mediaPreview.kind === 'video' ? (
-      <video
-        src={mediaPreview.src}
-        muted
-        playsInline
-        autoPlay
-        loop
-        preload="metadata"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-      />
-    ) : (
-      <img
-        src={mediaPreview.src}
-        alt=""
-        draggable={false}
-        className={`pointer-events-none absolute inset-0 h-full w-full ${
-          mediaPreview.kind === 'sketch' ? 'bg-black object-contain' : 'object-cover'
-        }`}
-      />
-    )
-  ) : null;
+  const mediaBackdrop =
+    mediaPreview && focusClipPath ? (
+      mediaPreview.kind === 'video' ? (
+        <video
+          src={mediaPreview.src}
+          muted
+          playsInline
+          autoPlay
+          loop
+          preload="metadata"
+          style={{ clipPath: focusClipPath, WebkitClipPath: focusClipPath }}
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+        />
+      ) : (
+        <img
+          src={mediaPreview.src}
+          alt=""
+          draggable={false}
+          style={{ clipPath: focusClipPath, WebkitClipPath: focusClipPath }}
+          className={`pointer-events-none absolute inset-0 h-full w-full ${
+            mediaPreview.kind === 'sketch' ? 'bg-black object-contain' : 'object-cover'
+          }`}
+        />
+      )
+    ) : null;
+
+  const viewportStage = (
+    <span className={`relative block ${boxSizeClass}`}>
+      {mediaBackdrop}
+      {svg}
+    </span>
+  );
 
   if (compact) {
     return (
@@ -487,8 +517,7 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
             : 'border-white/10 bg-[#161424]/80'
         }`}
       >
-        {mediaBackdrop}
-        {svg}
+        {viewportStage}
       </span>
     );
   }
@@ -501,8 +530,7 @@ export const ShapeMiniMapThumb: React.FC<ShapeMiniMapThumbProps> = ({
           : 'border-white/12 bg-[#1e1b2e]/95 hover:border-white/35'
       } ${!shape.visible ? 'opacity-45' : ''}`}
     >
-      {mediaBackdrop}
-      {svg}
+      {viewportStage}
     </div>
   );
 };

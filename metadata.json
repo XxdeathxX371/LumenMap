@@ -1,6 +1,6 @@
 {
   "name": "LumenMap Studio",
-  "description": "Cross-platform 3D projection-mapping studio and Godot 4.7 project builder with live 4-corner keystone homography warping, animated projection shaders, depth-map surfaces, and offline Windows/Android export.",
+  "description": "Cross-platform 3D projection-mapping studio with live 4-corner keystone homography warping, animated audio-reactive shaders, depth-map surfaces, and multi-device projector sync.",
   "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

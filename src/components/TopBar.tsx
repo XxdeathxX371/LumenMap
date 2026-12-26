@@ -1,10 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box,
   Camera,
   ChevronDown,
-  Code2,
-  Download,
   Folder,
   Home,
   LayoutGrid,
@@ -32,8 +30,6 @@ import {
 } from '../types/studio';
 
 interface TopBarProps {
-  activeWorkspace: 'studio' | 'godot';
-  onChangeWorkspace: (w: 'studio' | 'godot') => void;
   studioMode: StudioMode;
   onToggleStudioMode: () => void;
   outputViewMode: OutputViewMode;
@@ -54,7 +50,6 @@ interface TopBarProps {
   onOpenConnectProjector: () => void;
   onSaveJson: () => void;
   onLoadJson: () => void;
-  onExportGodotZip: () => void;
   onResetScene: () => void;
   onGoHome: () => void;
   onOpenSettings: () => void;
@@ -62,7 +57,15 @@ interface TopBarProps {
   onOpenShowDeck?: () => void;
   onOpenReactive?: () => void;
   onOpenTimeline?: () => void;
+  onOpenSceneTools?: () => void;
   onOpenMappingBackground?: () => void;
+  onToggleSplitPreview?: () => void;
+  audioReactiveEnabled?: boolean;
+  onToggleAudioReactive?: () => void;
+  audioLevelsRef?: React.RefObject<{ bass?: number; mid?: number; overall?: number }>;
+  beatSyncInterval?: number;
+  onChangeBeatSyncInterval?: (beats: number) => void;
+  queuedSceneId?: string | null;
   onAnyMenuOpenChange?: (open: boolean) => void;
 }
 
@@ -96,10 +99,9 @@ const MAPPING_STYLE_LABELS: Record<MappingStyle, string> = {
 };
 
 export const TopBar: React.FC<TopBarProps> = ({
-  activeWorkspace,
-  onChangeWorkspace,
   studioMode,
   onToggleStudioMode,
+  outputViewMode,
   projectorConnected,
   scenes,
   activeSceneId,
@@ -117,7 +119,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenConnectProjector,
   onSaveJson,
   onLoadJson,
-  onExportGodotZip,
   onResetScene,
   onGoHome,
   onOpenSettings,
@@ -125,17 +126,84 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShowDeck,
   onOpenReactive,
   onOpenTimeline,
+  onOpenSceneTools,
   onOpenMappingBackground,
+  onToggleSplitPreview,
+  audioReactiveEnabled = false,
+  onToggleAudioReactive,
+  audioLevelsRef,
+  beatSyncInterval = 1,
+  onChangeBeatSyncInterval,
+  queuedSceneId = null,
   onAnyMenuOpenChange,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuWidthPx, setMenuWidthPx] = useState(288);
   const [folderOpen, setFolderOpen] = useState(false);
   const [sceneMenuOpen, setSceneMenuOpen] = useState(false);
+  const [sceneMenuTopPx, setSceneMenuTopPx] = useState(62);
   const [confirmDeleteSceneId, setConfirmDeleteSceneId] = useState<string | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const folderRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<HTMLDivElement | null>(null);
+  const bassGlowRef = useRef<HTMLSpanElement | null>(null);
+
+  // Publish live rendered header height so top HUD strips, banners, and floating inspector never overlap it
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const syncHeight = () => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--lumen-header-h', `${h}px`);
+      }
+    };
+    syncHeight();
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
+  }, [settings.stageXlDensity, settings.hideBarsOnScroll, settings.uiScale]);
+
+  // Anchor Scene dropdown cleanly right below the header at true viewport center
+  useLayoutEffect(() => {
+    if (!sceneMenuOpen || typeof window === 'undefined') return;
+    const updateTop = () => {
+      const bottom = headerRef.current?.getBoundingClientRect().bottom;
+      if (bottom && bottom > 0) {
+        setSceneMenuTopPx(Math.round(bottom + 6));
+      }
+    };
+    updateTop();
+    window.addEventListener('resize', updateTop);
+    return () => window.removeEventListener('resize', updateTop);
+  }, [sceneMenuOpen]);
+
+  // Subtle live bass glow behind the Play button (ref-driven, zero React re-renders)
+  useEffect(() => {
+    const el = bassGlowRef.current;
+    if (!el) return;
+    if (!audioReactiveEnabled || !audioLevelsRef) {
+      el.style.opacity = '0';
+      el.style.transform = 'scale(1)';
+      return;
+    }
+    let raf = 0;
+    let smoothed = 0;
+    const tick = () => {
+      const bass = Math.max(0, Math.min(1, audioLevelsRef.current?.bass ?? 0));
+      smoothed = smoothed * 0.72 + bass * 0.28;
+      el.style.opacity = (smoothed * 0.75).toFixed(3);
+      el.style.transform = `scale(${(1 + smoothed * 0.22).toFixed(3)})`;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [audioReactiveEnabled, audioLevelsRef]);
 
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -170,15 +238,23 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const activeScene = scenes.find((s) => s.id === activeSceneId) ?? scenes[0];
 
+  const leftHanded = Boolean(settings.leftHandedMode);
+  const popoverEdgeClass = leftHanded ? 'right-0' : 'left-0';
+
   return (
     <header
-      style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 4px)' }}
-      className={`relative z-[60] flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#161424] px-3 pb-1.5 transition-all sm:px-4 ${
-        settings.hideBarsOnScroll ? 'min-h-11' : 'min-h-14'
+      ref={headerRef}
+      style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 6px)' }}
+      className={`relative z-[60] grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-1 border-b border-white/[0.06] bg-[#161424] px-1.5 pb-2 transition-all sm:gap-2 sm:px-4 ${
+        settings.stageXlDensity || settings.hideBarsOnScroll ? 'min-h-11' : 'min-h-14'
       }`}
     >
       {/* Left: Hamburger Menu + Folder */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div
+        className={`flex min-w-0 items-center gap-0.5 sm:gap-2 ${
+          leftHanded ? 'order-3 justify-end' : 'order-1 justify-start'
+        }`}
+      >
         <div ref={menuRef} className="relative">
           <button
             type="button"
@@ -188,7 +264,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               setSceneMenuOpen(false);
             }}
             aria-label="Menu"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] transition-colors hover:bg-white/10"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#F1EFFA] transition-colors hover:bg-white/10 sm:h-10 sm:w-10"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -196,8 +272,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Lazy Lighting-inspired Popover Menu */}
           {menuOpen && (
             <div
-              style={{ width: `${menuWidthPx}px` }}
-              className="absolute left-0 top-12 z-50 max-h-[calc(100dvh-76px)] max-w-[92vw] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-2.5 shadow-2xl space-y-2 transition-[width] duration-150 ease-out"
+              style={{ width: `min(${menuWidthPx}px, calc(100vw - 24px))` }}
+              className={`lumen-spring-pop absolute ${popoverEdgeClass} top-12 z-50 max-h-[calc(100dvh-var(--lumen-header-h,56px)-16px)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-2.5 shadow-2xl space-y-2 transition-[width] duration-150 ease-out`}
             >
               {/* Easy Panel Size Slider */}
               <label className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#161424]/70 px-2.5 py-1.5 text-xs">
@@ -284,6 +360,16 @@ export const TopBar: React.FC<TopBarProps> = ({
                     label="Auto-assign New Visuals"
                   />
                 </div>
+                {onToggleAudioReactive && (
+                  <div className="flex items-center justify-between py-1.5">
+                    <span className="text-xs font-medium text-[#F1EFFA]">Reactive</span>
+                    <MiniSwitch
+                      checked={audioReactiveEnabled}
+                      onToggle={onToggleAudioReactive}
+                      label="Reactive"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Mapping Style */}
@@ -316,6 +402,23 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </span>
                   <span className="text-[11px] text-[#9E99B8]">Size & Photo</span>
                 </button>
+              )}
+
+              {onToggleSplitPreview && (
+                <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#1e1b2e] px-3.5 py-2">
+                  <span className="flex items-center gap-2 text-xs font-medium text-white">
+                    <Monitor className="h-4 w-4 text-[#8B7CF6]" />
+                    Split Preview
+                  </span>
+                  <MiniSwitch
+                    checked={outputViewMode === 'split'}
+                    onToggle={() => {
+                      onToggleSplitPreview();
+                      setMenuOpen(false);
+                    }}
+                    label="Split Preview"
+                  />
+                </div>
               )}
 
               {/* Compact Undo / Redo + Workspace Switch */}
@@ -357,7 +460,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex items-center justify-center gap-1.5 rounded-xl bg-[#161424] py-2 text-xs font-medium text-[#F1EFFA] hover:bg-white/10"
                   >
                     <Folder className="h-3.5 w-3.5 text-[#8B7CF6]" />
-                    Library
+                    {settings.buttonLabels?.library?.trim() || 'Library'}
                   </button>
                 )}
                 {onOpenShowDeck && (
@@ -370,7 +473,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex items-center justify-center gap-1.5 rounded-xl bg-[#161424] py-2 text-xs font-medium text-[#F1EFFA] hover:bg-white/10"
                   >
                     <Play className="h-3.5 w-3.5 text-[#34D399]" />
-                    Show Deck
+                    {settings.buttonLabels?.showDeck?.trim() || 'Show Deck'}
                   </button>
                 )}
               </div>
@@ -387,7 +490,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       className="flex items-center justify-center gap-1.5 rounded-xl bg-[#161424] py-2 text-xs font-medium text-[#F1EFFA] hover:bg-white/10"
                     >
                       <Waves className="h-3.5 w-3.5 text-[#8B7CF6]" />
-                      Reactive
+                      {settings.buttonLabels?.reactive?.trim() || 'Reactive'}
                     </button>
                   )}
                   {onOpenTimeline && (
@@ -406,17 +509,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeWorkspace(activeWorkspace === 'studio' ? 'godot' : 'studio');
-                  setMenuOpen(false);
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#34D399]/35 bg-[#161424] py-2 text-xs font-medium text-[#34D399] hover:bg-[#34D399]/10"
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                {activeWorkspace === 'studio' ? 'Browse Godot 4.7 Files' : 'Back to Live Stage'}
-              </button>
+              {onOpenSceneTools && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenSceneTools();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-[#161424] py-2 text-xs font-medium text-[#F1EFFA] hover:border-[#8B7CF6]/50 hover:bg-white/10"
+                >
+                  <Camera className="h-3.5 w-3.5 text-[#34D399]" />
+                  Snapshots &amp; History
+                </button>
+              )}
 
               <div className="border-t border-white/[0.08] pt-2 space-y-1.5">
                 {/* Highlighted General Settings button */}
@@ -459,13 +564,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               setSceneMenuOpen(false);
             }}
             aria-label="Project Folder"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#F1EFFA] transition-colors hover:bg-white/10"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#F1EFFA] transition-colors hover:bg-white/10 sm:h-10 sm:w-10"
           >
             <Folder className="h-5 w-5" />
           </button>
 
           {folderOpen && (
-            <div className="absolute left-0 top-12 z-50 max-h-[calc(100dvh-76px)] w-56 overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-1.5 shadow-2xl">
+            <div
+              className={`lumen-spring-pop absolute ${popoverEdgeClass} top-12 z-50 max-h-[calc(100dvh-var(--lumen-header-h,56px)-16px)] w-56 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-1.5 shadow-2xl`}
+            >
               <button
                 type="button"
                 onClick={() => {
@@ -488,17 +595,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Upload className="h-3.5 w-3.5 text-[#8B7CF6]" />
                 Open Project (.json)
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFolderOpen(false);
-                  onExportGodotZip();
-                }}
-                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#34D399] hover:bg-[#34D399]/10"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Export Godot 4.7 (.zip)
-              </button>
               <div className="my-1 border-t border-white/[0.08]" />
               <button
                 type="button"
@@ -516,9 +612,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Center: Multi-Scene Switcher Pill ("Scene 1") */}
-      {activeWorkspace === 'studio' ? (
-        <div ref={sceneRef} className="relative">
+      {/* Center: Multi-Scene Switcher Pill ("Scene 1") — exact horizontal dead-center */}
+      <div ref={sceneRef} className="order-2 flex min-w-0 justify-center">
           <button
             type="button"
             title={activeScene?.name ?? 'Scene 1'}
@@ -527,19 +622,35 @@ export const TopBar: React.FC<TopBarProps> = ({
               setMenuOpen(false);
               setFolderOpen(false);
             }}
-            className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-[#242136] px-4 text-xs font-semibold text-white transition-colors hover:border-[#8B7CF6]/70"
+            className={`flex h-8 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] font-semibold text-white transition-colors sm:h-9 sm:gap-1.5 sm:px-4 sm:text-xs ${
+              queuedSceneId
+                ? 'border-[#34D399]/70 bg-[#242136]'
+                : 'border-white/15 bg-[#242136] hover:border-[#8B7CF6]/70'
+            }`}
           >
-            <span className="max-w-[110px] truncate">{activeScene?.name ?? 'Scene 1'}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-[#9E99B8]" />
+            {queuedSceneId && (
+              <span
+                aria-hidden="true"
+                className="lumen-beat-pulse h-2 w-2 shrink-0 rounded-full bg-[#34D399]"
+              />
+            )}
+            <span className="max-w-[66px] truncate sm:max-w-[140px]">{activeScene?.name ?? 'Scene 1'}</span>
+            <ChevronDown className="h-3 w-3 shrink-0 text-[#9E99B8] sm:h-3.5 sm:w-3.5" />
           </button>
 
           {sceneMenuOpen && (
-            <div className="absolute left-1/2 top-11 z-50 max-h-[calc(100dvh-76px)] w-60 -translate-x-1/2 overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-1.5 shadow-2xl">
-              <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[#948FB0]">
-                {scenes.length} scene{scenes.length === 1 ? '' : 's'}
+            <div
+              style={{ top: `${sceneMenuTopPx}px` }}
+              className="fixed left-1/2 z-[70] w-[min(16.5rem,calc(100vw-24px))] -translate-x-1/2"
+            >
+              <div className="lumen-spring-pop max-h-[calc(100dvh-var(--lumen-header-h,56px)-16px)] w-full overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#242136] p-1.5 shadow-2xl">
+              <div className="flex items-center justify-between px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[#948FB0]">
+                <span>{scenes.length} scene{scenes.length === 1 ? '' : 's'}</span>
+                {queuedSceneId && <span className="text-[#34D399]">Queued</span>}
               </div>
               {scenes.map((sc) => {
                 const confirming = confirmDeleteSceneId === sc.id;
+                const isQueued = queuedSceneId === sc.id;
                 return (
                   <div
                     key={sc.id}
@@ -553,11 +664,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                         setConfirmDeleteSceneId(null);
                         setSceneMenuOpen(false);
                       }}
-                      className={`min-w-0 flex-1 truncate px-3 py-2 text-left text-xs font-medium ${
-                        sc.id === activeSceneId ? 'text-[#34D399]' : 'text-white'
+                      className={`flex min-w-0 flex-1 items-center gap-2 truncate px-3 py-2 text-left text-xs font-medium ${
+                        sc.id === activeSceneId
+                          ? 'text-[#34D399]'
+                          : isQueued
+                            ? 'text-[#c4b5fd]'
+                            : 'text-white'
                       }`}
                     >
-                      {sc.name}
+                      {isQueued && (
+                        <span className="lumen-beat-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[#34D399]" />
+                      )}
+                      <span className="truncate">{sc.name}</span>
                     </button>
                     {scenes.length > 1 && (
                       confirming ? (
@@ -594,6 +712,38 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </div>
                 );
               })}
+              {onChangeBeatSyncInterval && (
+                <>
+                  <div className="my-1.5 border-t border-white/[0.08]" />
+                  <div className="px-2 pb-1.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-[#948FB0]">
+                      <span>Beat Sync</span>
+                      <span className="font-mono tabular-nums text-[#d5d0eb]">
+                        {beatSyncInterval === 0 ? 'Off' : `${beatSyncInterval}b`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {[0, 0.5, 1, 2, 4].map((val) => {
+                        const active = beatSyncInterval === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => onChangeBeatSyncInterval(val)}
+                            className={`rounded-lg py-1 font-mono text-[10px] font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#6855D6] text-white'
+                                : 'bg-white/[0.05] text-[#9E99B8] hover:text-white'
+                            }`}
+                          >
+                            {val === 0 ? 'Off' : val === 0.5 ? '½' : `${val}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
               <div className="my-1 border-t border-white/[0.08]" />
               <button
                 type="button"
@@ -607,15 +757,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Plus className="h-3.5 w-3.5" />
                 New Scene
               </button>
+              </div>
             </div>
           )}
-        </div>
-      ) : (
-        <span className="text-xs font-semibold text-[#34D399]">Godot 4.7 Export</span>
-      )}
+      </div>
 
       {/* Right: Live Projector Monitor Status Icon + Clear [Fit | Play] Mode Toggle */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div
+        className={`flex min-w-0 items-center gap-1 sm:gap-2 ${
+          leftHanded ? 'order-1 justify-start' : 'order-3 justify-end'
+        }`}
+      >
         <button
           type="button"
           onClick={onOpenConnectProjector}
@@ -625,17 +777,17 @@ export const TopBar: React.FC<TopBarProps> = ({
               : 'Projector not connected — click to connect'
           }
           aria-label="Projector Output Status"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors sm:h-9 sm:w-9 ${
             projectorConnected
               ? 'border-[#34D399]/70 bg-[#34D399]/15 text-[#34D399] shadow-[0_0_10px_rgba(52,211,153,0.25)]'
               : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:border-white/20 hover:text-white'
           }`}
         >
-          <Monitor className="h-4 w-4" />
+          <Monitor className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
         </button>
 
         <div
-          className="flex h-9 items-center rounded-full border border-white/15 bg-[#242136] p-0.5"
+          className="flex h-8 shrink-0 items-center rounded-full border border-white/15 bg-[#242136] p-0.5 sm:h-9"
           role="group"
           aria-label="Editor Mode"
         >
@@ -645,30 +797,38 @@ export const TopBar: React.FC<TopBarProps> = ({
               if (studioMode !== 'fit') onToggleStudioMode();
             }}
             aria-pressed={studioMode === 'fit'}
-            className={`flex h-full items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-colors ${
+            className={`flex h-full items-center gap-0.5 rounded-full px-1.5 text-[10.5px] font-semibold transition-colors sm:gap-1 sm:px-2.5 sm:text-[11px] ${
               studioMode === 'fit'
                 ? 'bg-[#6855D6] text-white'
                 : 'text-[#9E99B8] hover:text-white'
             }`}
           >
-            <Box className="h-3.5 w-3.5" />
-            <span>Fit</span>
+            <Box className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+            <span className="max-w-[36px] truncate sm:max-w-[80px]">{settings.buttonLabels?.fit?.trim() || 'Fit'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (studioMode !== 'play') onToggleStudioMode();
-            }}
-            aria-pressed={studioMode === 'play'}
-            className={`flex h-full items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-colors ${
-              studioMode === 'play'
-                ? 'bg-[#6855D6] text-white'
-                : 'text-[#9E99B8] hover:text-white'
-            }`}
-          >
-            <Play className="h-3 w-3 fill-current" />
-            <span>Play</span>
-          </button>
+          <div className="relative h-full">
+            <span
+              ref={bassGlowRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-1 rounded-full bg-[#8B7CF6]/55 blur-md"
+              style={{ opacity: 0, willChange: 'transform, opacity' }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (studioMode !== 'play') onToggleStudioMode();
+              }}
+              aria-pressed={studioMode === 'play'}
+              className={`relative z-10 flex h-full items-center gap-0.5 rounded-full px-1.5 text-[10.5px] font-semibold transition-colors sm:gap-1 sm:px-2.5 sm:text-[11px] ${
+                studioMode === 'play'
+                  ? 'bg-[#6855D6] text-white'
+                  : 'text-[#9E99B8] hover:text-white'
+              }`}
+            >
+              <Play className="h-2.5 w-2.5 shrink-0 fill-current sm:h-3 sm:w-3" />
+              <span className="max-w-[38px] truncate sm:max-w-[80px]">{settings.buttonLabels?.play?.trim() || 'Play'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </header>

@@ -29,6 +29,8 @@ import {
   Vec2,
 } from '../types/studio';
 import { AudioLevels } from '../hooks/useAudioReactive';
+import { decodeGifTimelineFromBlob } from '../utils/frameSnapper';
+import { MilkdropCanvasEngine, getActiveMilkdropPreset } from '../utils/milkdropPreset';
 import { SAMPLE_WALL_IMAGE_URL } from '../data/defaultScene';
 import {
   EFFECT_PRESET_INDEX,
@@ -47,6 +49,10 @@ import {
   localToScreen,
   screenToLocal,
 } from '../utils/stageProjection';
+import {
+  ParticleProjectorEmptyState,
+  useProjectorHeroEnabled,
+} from './ParticleProjectorEmptyState';
 
 interface ProjectionStageProps {
   shapes: MappedShape[];
@@ -64,6 +70,7 @@ interface ProjectionStageProps {
   isPresenting: boolean;
   editKeystonePins: boolean;
   liveVideoStream: MediaStream | null;
+  cameraStream?: MediaStream | null;
   audioLevelsRef: React.RefObject<AudioLevels>;
   audioSettings: AudioReactiveSettings;
   playlistSettings: ShowPlaylistSettings;
@@ -79,6 +86,8 @@ interface ProjectionStageProps {
   onUpdateShapeMeshWarp?: (id: string, pts: Vec2[], recordHistory?: boolean) => void;
   onRegisterSnapshot?: (fn: (() => void) | null) => void;
   showMapChecker?: boolean;
+  bgKeyChecker?: boolean;
+  timelineWipe?: { dir: 'left' | 'right'; progress: number } | null;
   directMappingActive?: boolean;
   hideEmptyState?: boolean;
   lfoChannels?: LfoChannel[];
@@ -91,6 +100,7 @@ interface ProjectionStageProps {
   secondaryOrientation?: SecondaryDisplayOrientation;
   hideSplitDivider?: boolean;
   autoHideSplitEditorBar?: boolean;
+  bottomDockHidden?: boolean;
   videoElementRef: React.RefObject<HTMLVideoElement | null>;
   onClearTestPattern?: () => void;
   syncAsReceiver?: boolean;
@@ -260,6 +270,7 @@ function createTextTexture(
   text: string,
   fontSize: number,
   style?: TextStyleSettings,
+  animTimeSec = 0,
 ): THREE.CanvasTexture {
   const st = { ...DEFAULT_TEXT_STYLE, ...(style ?? {}) };
   const canvas = document.createElement('canvas');
@@ -274,24 +285,76 @@ function createTextTexture(
     ctx.font = `${italic}${weight} ${size}px "${st.fontFamily}", system-ui, sans-serif`;
     ctx.textAlign = st.align;
     ctx.textBaseline = 'middle';
-    const x =
+    const baseX =
       st.align === 'left' ? 40 : st.align === 'right' ? canvas.width - 40 : canvas.width / 2;
     const raw = text || 'LUMENMAP';
     const display =
       st.letterSpacing > 0
         ? raw.split('').join(' '.repeat(Math.min(2, Math.round(st.letterSpacing / 6))))
         : raw;
-    ctx.shadowColor = 'rgba(255,255,255,0.45)';
-    ctx.shadowBlur = 18;
+
+    let drawX = baseX;
+    let drawY = canvas.height / 2;
+    let fillColor: string | CanvasGradient = '#FFFFFF';
+    let glowColor = 'rgba(255,255,255,0.45)';
+    let glowBlur = 18;
+    let alpha = 1;
+
+    if (st.animation === 'marquee') {
+      const span = canvas.width + 420;
+      const offset = ((animTimeSec * 190) % span) - 210;
+      drawX = canvas.width - offset;
+      ctx.textAlign = 'center';
+    } else if (st.animation === 'pulse') {
+      const p = 0.88 + Math.sin(animTimeSec * 4.5) * 0.14;
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.scale(p, p);
+      ctx.translate(-canvas.width / 2, -canvas.height / 2);
+      glowBlur = 14 + Math.max(0, Math.sin(animTimeSec * 4.5)) * 24;
+    } else if (st.animation === 'fade') {
+      alpha = 0.25 + (Math.sin(animTimeSec * 2.2) * 0.5 + 0.5) * 0.75;
+    } else if (st.animation === 'neon') {
+      const flick = Math.sin(animTimeSec * 23) * Math.sin(animTimeSec * 7.3);
+      alpha = flick > -0.65 ? 1 : 0.35;
+      glowColor = '#34D399';
+      glowBlur = flick > -0.65 ? 30 : 6;
+      fillColor = '#E6FFFA';
+    } else if (st.animation === 'glitch') {
+      const jitter = Math.sin(animTimeSec * 37) > 0.78 ? (Math.sin(animTimeSec * 113) * 14) : 0;
+      drawX = baseX + jitter;
+      drawY = canvas.height / 2 + (jitter !== 0 ? Math.cos(animTimeSec * 91) * 5 : 0);
+      if (jitter !== 0) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(244,63,94,0.85)';
+        ctx.fillText(display, drawX - 8, drawY);
+        ctx.fillStyle = 'rgba(34,211,238,0.85)';
+        ctx.fillText(display, drawX + 8, drawY);
+        ctx.restore();
+      }
+    } else if (st.animation === 'rainbow') {
+      const grad = ctx.createLinearGradient(0, 0, canvas.width, 0);
+      const shift = (animTimeSec * 110) % 360;
+      for (let i = 0; i <= 4; i++) {
+        grad.addColorStop(i / 4, `hsl(${(shift + i * 85) % 360}, 95%, 72%)`);
+      }
+      fillColor = grad;
+      glowColor = `hsla(${shift}, 95%, 65%, 0.55)`;
+      glowBlur = 22;
+    }
+
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = glowBlur;
     if (st.fillMode === 'fill' || st.fillMode === 'both') {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(display, x, canvas.height / 2);
+      ctx.fillStyle = fillColor;
+      ctx.fillText(display, drawX, drawY);
     }
     if (st.fillMode === 'outline' || st.fillMode === 'both') {
-      ctx.strokeStyle = '#FFFFFF';
+      ctx.strokeStyle = typeof fillColor === 'string' ? fillColor : '#FFFFFF';
       ctx.lineWidth = Math.max(3, size * 0.045);
-      ctx.strokeText(display, x, canvas.height / 2);
+      ctx.strokeText(display, drawX, drawY);
     }
+    ctx.globalAlpha = 1;
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -379,11 +442,16 @@ interface ShapeRecord {
   videoEl?: HTMLVideoElement;
   videoAutoplayFallbackMuted?: boolean;
   usingLiveStream?: boolean;
+  liveStreamRef?: MediaStream | null;
   textSig?: string;
   loadToken?: number;
   depthToken?: number;
   lastSyncNonce?: number;
+  lastReverseStepMs?: number;
+  lastTextAnimTick?: number;
   animatedImageDispose?: () => void;
+  milkdropEngine?: MilkdropCanvasEngine;
+  milkdropTex?: THREE.CanvasTexture;
   disposed?: boolean;
 }
 
@@ -411,6 +479,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
   isPresenting,
   editKeystonePins,
   liveVideoStream,
+  cameraStream = null,
   audioLevelsRef,
   audioSettings,
   playlistSettings,
@@ -421,6 +490,8 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
   onUpdateShapeMeshWarp,
   onRegisterSnapshot,
   showMapChecker = false,
+  bgKeyChecker = false,
+  timelineWipe = null,
   directMappingActive = false,
   hideEmptyState = false,
   lfoChannels = [],
@@ -433,6 +504,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
   secondaryOrientation = 'auto',
   hideSplitDivider = false,
   autoHideSplitEditorBar = false,
+  bottomDockHidden = false,
   videoElementRef,
   onClearTestPattern,
   syncAsReceiver = false,
@@ -442,8 +514,11 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 }) => {
   const resolvedPlacement: 'top' | 'bottom' | 'left' | 'right' =
     splitPlacement ?? (splitLayout === 'vertical' ? 'top' : 'right');
+  const [editorProjectorEnabled, setEditorProjectorEnabled] = useProjectorHeroEnabled('editor');
   const mountRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const liveVideoHostRef = useRef<HTMLDivElement | null>(null);
+  const bgVideoLocalRef = useRef<HTMLVideoElement | null>(null);
   const meshHistoryRecordedRef = useRef(false);
   const [containerSize, setContainerSize] = useState({ w: 800, h: 600 });
   const [contextLost, setContextLost] = useState(false);
@@ -619,6 +694,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         uEdgeFeather: { value: new THREE.Vector4(0, 0, 0, 0) },
         uWallTint: { value: new THREE.Color('#FFFFFF') },
         uBlackout: { value: 0.0 },
+        uWhiteout: { value: 0.0 },
         uShowGrid: { value: 0.0 },
         uTestPattern: { value: 0 },
         uOverscan: { value: 0.0 },
@@ -638,6 +714,26 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
     whiteTex.needsUpdate = true;
     const blackTex = new THREE.DataTexture(BLACK_TEX_DATA, 1, 1, THREE.RGBAFormat);
     blackTex.needsUpdate = true;
+
+    // Shared 64x2 live audio texture: row 0 = FFT spectrum bars, row 1 = time-domain waveform
+    const AUDIO_TEX_W = 64;
+    const audioTexData = new Uint8Array(AUDIO_TEX_W * 2 * 4);
+    const audioPeakHold = new Float32Array(AUDIO_TEX_W);
+    for (let i = 0; i < AUDIO_TEX_W; i++) {
+      const p0 = i * 4;
+      audioTexData[p0 + 3] = 255;
+      const p1 = (AUDIO_TEX_W + i) * 4;
+      audioTexData[p1] = 128;
+      audioTexData[p1 + 1] = 128;
+      audioTexData[p1 + 2] = 128;
+      audioTexData[p1 + 3] = 255;
+    }
+    const audioTex = new THREE.DataTexture(audioTexData, AUDIO_TEX_W, 2, THREE.RGBAFormat);
+    audioTex.minFilter = THREE.LinearFilter;
+    audioTex.magFilter = THREE.LinearFilter;
+    audioTex.wrapS = THREE.ClampToEdgeWrapping;
+    audioTex.wrapT = THREE.ClampToEdgeWrapping;
+    audioTex.needsUpdate = true;
     const texLoader = new THREE.TextureLoader();
 
     // Load blob:/data:/http(s): images cleanly without triggering CORS errors on local URLs in WebViews.
@@ -695,17 +791,79 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         window as unknown as { ImageDecoder?: WebImageDecoderCtor }
       ).ImageDecoder;
       const mayBeAnimated =
-        typeof DecoderCtor === 'function' &&
-        (/^data:image\/(gif|webp)/i.test(url) ||
-          /\.(gif|webp)(\?|#|$)/i.test(url) ||
-          url.startsWith('blob:'));
+        /^data:image\/(gif|webp)/i.test(url) ||
+        /\.(gif|webp)(\?|#|$)/i.test(url) ||
+        url.startsWith('blob:');
 
-      if (!mayBeAnimated || !DecoderCtor) {
+      if (!mayBeAnimated) {
         loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
         return;
       }
 
       let cancelled = false;
+
+      const startPureTsGifFallback = async (buf: ArrayBuffer) => {
+        try {
+          const timeline = await decodeGifTimelineFromBlob(new Blob([buf], { type: 'image/gif' }));
+          if (cancelled) return;
+          if (!timeline.frames || timeline.frames.length <= 1) {
+            loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+            return;
+          }
+          const w = Math.max(1, timeline.width);
+          const h = Math.max(1, timeline.height);
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            loadStaticImageTexture(url, (tex, lw, lh) => onLoad(tex, lw, lh), onError);
+            return;
+          }
+          ctx.drawImage(timeline.frames[0].canvas, 0, 0, w, h);
+
+          const tex = new THREE.CanvasTexture(canvas);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.minFilter = THREE.LinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.generateMipmaps = false;
+          tex.wrapS = THREE.ClampToEdgeWrapping;
+          tex.wrapT = THREE.ClampToEdgeWrapping;
+          tex.needsUpdate = true;
+
+          let stopped = false;
+          let timerId: number | null = null;
+          let frameIdx = 1 % timeline.frames.length;
+
+          const tick = () => {
+            if (stopped || cancelled) return;
+            const frame = timeline.frames[frameIdx];
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(frame.canvas, 0, 0, w, h);
+            tex.needsUpdate = true;
+            const delayMs = Math.max(20, Math.min(2000, Math.round(frame.durationSec * 1000) || 80));
+            frameIdx = (frameIdx + 1) % timeline.frames.length;
+            timerId = window.setTimeout(tick, delayMs);
+          };
+
+          const firstDelayMs = Math.max(
+            20,
+            Math.min(2000, Math.round(timeline.frames[0].durationSec * 1000) || 80),
+          );
+          timerId = window.setTimeout(tick, firstDelayMs);
+
+          onLoad(tex, w, h, () => {
+            stopped = true;
+            cancelled = true;
+            if (timerId !== null) window.clearTimeout(timerId);
+          });
+        } catch {
+          if (!cancelled) {
+            loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+          }
+        }
+      };
+
       void (async () => {
         try {
           const resp = await fetch(url);
@@ -725,8 +883,28 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             return;
           }
 
-          const decoder = new DecoderCtor({ data: buf, type: mime });
-          await decoder.tracks.ready;
+          if (!DecoderCtor) {
+            if (isGif) {
+              await startPureTsGifFallback(buf);
+            } else {
+              loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+            }
+            return;
+          }
+
+          let decoder: InstanceType<WebImageDecoderCtor>;
+          try {
+            decoder = new DecoderCtor({ data: buf.slice(0), type: mime });
+            await decoder.tracks.ready;
+          } catch {
+            if (isGif && !cancelled) {
+              await startPureTsGifFallback(buf);
+            } else if (!cancelled) {
+              loadStaticImageTexture(url, (tex, w, h) => onLoad(tex, w, h), onError);
+            }
+            return;
+          }
+
           const frameCount = decoder.tracks.selectedTrack?.frameCount ?? 1;
           if (frameCount <= 1 || cancelled) {
             decoder.close();
@@ -851,12 +1029,21 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         });
         rec.sketchAnimTextures = undefined;
       }
+      if (rec.milkdropTex) {
+        rec.milkdropTex.dispose();
+        rec.milkdropTex = undefined;
+      }
+      rec.milkdropEngine = undefined;
       if (rec.videoEl) {
         rec.videoEl.pause();
         rec.videoEl.srcObject = null;
         rec.videoEl.removeAttribute('src');
         rec.videoEl.load();
+        if (rec.videoEl.parentNode) {
+          rec.videoEl.parentNode.removeChild(rec.videoEl);
+        }
       }
+      rec.liveStreamRef = null;
     };
 
     const createShapeRecord = (shape: MappedShape): ShapeRecord => {
@@ -899,6 +1086,10 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           uOpacity: { value: 1.0 },
           uMaskInvert: { value: 0.0 },
           uMaskFeather: { value: 0.0 },
+          uChromaKey: { value: new THREE.Vector4(0, 1, 0, 0) },
+          uChromaParams: { value: new THREE.Vector2(0.28, 0.12) },
+          uChromaExtra: { value: new THREE.Vector4(0, 0, 0, 0) },
+          uTintColor: { value: new THREE.Vector4(1, 1, 1, 0) },
           uCornerRadius: { value: 0.0 },
           uBendAmount: { value: 0.0 },
           uEdgeCurvesEnabled: { value: 0.0 },
@@ -933,6 +1124,9 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           uCropRect: { value: new THREE.Vector4(0, 0, 1, 1) },
           uAudioBass: { value: 0.0 },
           uAudioEnergy: { value: 0.0 },
+          uAudioActive: { value: 0.0 },
+          uAudioIdleFlat: { value: 0.0 },
+          uAudioTex: { value: audioTex },
           uIsWireBox: { value: shape.type === 'box' ? 1.0 : 0.0 },
           uIsDepthMesh: { value: shape.type === 'depth_map' ? 1.0 : 0.0 },
           uSelected: { value: 0.0 },
@@ -996,6 +1190,40 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 
     const syncShapes = (timeSec: number) => {
       const { shapes: list, selectedShapeId: selId, projector: proj, outputViewMode: viewMode, isPresenting: presenting } = propsRef.current;
+      const liveLv = audioLevelsRef.current;
+      const liveSens = propsRef.current.audioSettings.sensitivity;
+      const isStreamLive = Boolean(
+        propsRef.current.audioSettings.enabled && (liveLv.isActive || liveLv.energy > 0.002),
+      );
+      if (isStreamLive) {
+        const spec = liveLv.spectrum;
+        const wave = liveLv.waveform;
+        for (let i = 0; i < AUDIO_TEX_W; i++) {
+          const sRaw = spec && i < spec.length ? spec[i] : 0;
+          const sVal = Math.min(255, Math.max(0, Math.round(sRaw * liveSens)));
+          if (sVal >= audioPeakHold[i]) {
+            audioPeakHold[i] = sVal;
+          } else {
+            audioPeakHold[i] = Math.max(sVal, audioPeakHold[i] - 2.6);
+          }
+          const peakVal = Math.min(255, Math.max(0, Math.round(audioPeakHold[i])));
+          const p0 = i * 4;
+          audioTexData[p0] = sVal;
+          audioTexData[p0 + 1] = peakVal;
+          audioTexData[p0 + 2] = sVal;
+          audioTexData[p0 + 3] = 255;
+
+          const wRaw = wave && i < wave.length ? wave[i] : 128;
+          const wCentered = (wRaw - 128) * Math.min(2.2, Math.max(0.5, liveSens));
+          const wVal = Math.min(255, Math.max(0, Math.round(128 + wCentered)));
+          const p1 = (AUDIO_TEX_W + i) * 4;
+          audioTexData[p1] = wVal;
+          audioTexData[p1 + 1] = wVal;
+          audioTexData[p1 + 2] = wVal;
+          audioTexData[p1 + 3] = 255;
+        }
+        audioTex.needsUpdate = true;
+      }
       const seen = new Set<string>();
 
       for (const shape of list) {
@@ -1008,13 +1236,21 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           records.set(shape.id, rec);
         }
 
-        // Dynamic text regeneration (including rich text styles)
+        // Dynamic text regeneration (including rich text styles & live animations)
         if (shape.type === 'text') {
           const ts = shape.textStyle ?? DEFAULT_TEXT_STYLE;
-          const tSig = `${shape.text ?? ''}|${shape.fontSize ?? 96}|${ts.fontFamily}|${ts.bold}|${ts.italic}|${ts.fillMode}|${ts.letterSpacing}|${ts.align}`;
+          const anim = ts.animation ?? 'none';
+          const isAnim = anim !== 'none';
+          const animBucket = isAnim ? Math.floor(timeSec * 20) : 0;
+          const tSig = `${shape.text ?? ''}|${shape.fontSize ?? 96}|${ts.fontFamily}|${ts.bold}|${ts.italic}|${ts.fillMode}|${ts.letterSpacing}|${ts.align}|${anim}|${animBucket}`;
           if (rec.textSig !== tSig) {
             rec.textures.forEach((t) => t.dispose());
-            const newTex = createTextTexture(shape.text ?? 'LUMENMAP', shape.fontSize ?? 96, ts);
+            const newTex = createTextTexture(
+              shape.text ?? 'LUMENMAP',
+              shape.fontSize ?? 96,
+              ts,
+              isAnim ? timeSec : 0,
+            );
             rec.textures = [newTex];
             rec.material.uniforms.uMediaTex.value = newTex;
             rec.material.uniforms.uUseMediaTex.value = 1.0;
@@ -1022,15 +1258,28 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           }
         }
 
-        // Dynamic texture routing strictly driven by active visualSource
+        // Dynamic texture routing strictly driven by active visualSource (with optional playlist cycling)
+        const activePlaylist =
+          shape.mediaPlaylist?.enabled && shape.mediaPlaylist.items.length >= 2
+            ? shape.mediaPlaylist
+            : null;
+        const playlistItem = activePlaylist
+          ? activePlaylist.items[
+              Math.floor(timeSec / Math.max(2, activePlaylist.intervalSec)) % activePlaylist.items.length
+            ]
+          : null;
+        const effectiveMediaUrl =
+          playlistItem?.kind === 'image' ? playlistItem.url : shape.mediaDataUrl;
         const wantsImageTex =
-          Boolean(shape.mediaDataUrl) &&
-          (shape.visualSource === 'image' || (!shape.visualSource && shape.type === 'png'));
+          Boolean(effectiveMediaUrl) &&
+          (playlistItem?.kind === 'image' ||
+            shape.visualSource === 'image' ||
+            (!shape.visualSource && shape.type === 'png'));
         const wantsSketchTex = Boolean(shape.sketchDataUrl) && shape.visualSource === 'sketch';
 
-        if (wantsImageTex && shape.mediaDataUrl) {
-          if (shape.mediaDataUrl !== rec.mediaUrl || rec.videoUrl || rec.sketchUrl || rec.sketchAnimKey || rec.usingLiveStream) {
-            rec.mediaUrl = shape.mediaDataUrl;
+        if (wantsImageTex && effectiveMediaUrl) {
+          if (effectiveMediaUrl !== rec.mediaUrl || rec.videoUrl || rec.sketchUrl || rec.sketchAnimKey || rec.usingLiveStream) {
+            rec.mediaUrl = effectiveMediaUrl;
             rec.videoUrl = undefined;
             rec.sketchUrl = undefined;
             rec.sketchAnimKey = undefined;
@@ -1038,7 +1287,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             const targetRec = rec;
             const token = (targetRec.loadToken = (targetRec.loadToken ?? 0) + 1);
             loadSafeImageTexture(
-              shape.mediaDataUrl,
+              effectiveMediaUrl,
               (loaded, width, height, disposeAnim) => {
                 if (disposed || targetRec.disposed || targetRec.loadToken !== token) {
                   disposeAnim?.();
@@ -1235,21 +1484,41 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           }
           rec.material.uniforms.uUseMediaTex.value = 1.0;
         } else if (shape.visualSource === 'live_video' && propsRef.current.liveVideoStream) {
-          if (!rec.usingLiveStream) {
+          const incomingStream = propsRef.current.liveVideoStream;
+          if (!rec.usingLiveStream || rec.liveStreamRef !== incomingStream) {
             rec.mediaUrl = undefined;
             rec.sketchUrl = undefined;
             rec.sketchAnimKey = undefined;
             rec.usingLiveStream = true;
+            rec.liveStreamRef = incomingStream;
             rec.videoUrl = undefined;
             rec.videoAutoplayFallbackMuted = false;
             rec.loadToken = (rec.loadToken ?? 0) + 1;
             if (!rec.videoEl) {
-              rec.videoEl = document.createElement('video');
-              rec.videoEl.playsInline = true;
-              rec.videoEl.muted = true;
+              const v = document.createElement('video');
+              v.playsInline = true;
+              v.muted = true;
+              v.defaultMuted = true;
+              v.autoplay = true;
+              v.setAttribute('playsinline', '');
+              v.setAttribute('webkit-playsinline', '');
+              v.setAttribute('muted', '');
+              v.setAttribute('autoplay', '');
+              v.style.width = '1px';
+              v.style.height = '1px';
+              v.style.opacity = '0.001';
+              v.style.pointerEvents = 'none';
+              if (liveVideoHostRef.current) {
+                liveVideoHostRef.current.appendChild(v);
+              }
+              rec.videoEl = v;
+            } else if (!rec.videoEl.parentNode && liveVideoHostRef.current) {
+              liveVideoHostRef.current.appendChild(rec.videoEl);
             }
-            rec.videoEl.src = '';
-            rec.videoEl.srcObject = propsRef.current.liveVideoStream;
+            rec.videoEl.removeAttribute('src');
+            rec.videoEl.srcObject = incomingStream;
+            rec.videoEl.muted = true;
+            rec.videoEl.playsInline = true;
             rec.videoEl.play().catch(() => {});
             const lTex = new THREE.VideoTexture(rec.videoEl);
             lTex.colorSpace = THREE.SRGBColorSpace;
@@ -1258,13 +1527,32 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             lTex.generateMipmaps = false;
             lTex.wrapS = THREE.ClampToEdgeWrapping;
             lTex.wrapT = THREE.ClampToEdgeWrapping;
-            rec.textures.push(lTex);
+            lTex.format = THREE.RGBAFormat;
+            rec.textures.forEach((t) => {
+              try {
+                t.dispose();
+              } catch {
+                // ignore
+              }
+            });
+            rec.textures = [lTex];
             rec.material.uniforms.uMediaTex.value = lTex;
+          }
+          if (rec.videoEl && rec.videoEl.paused) {
+            rec.videoEl.play().catch(() => {});
+          }
+          if (rec.videoEl && rec.videoEl.videoWidth > 0 && rec.videoEl.videoHeight > 0) {
+            rec.mediaAspect = rec.videoEl.videoWidth / rec.videoEl.videoHeight;
+            const curTex = rec.material.uniforms.uMediaTex.value as THREE.VideoTexture | undefined;
+            if (curTex && rec.videoEl.readyState >= 2) {
+              curTex.needsUpdate = true;
+            }
           }
           rec.material.uniforms.uUseMediaTex.value = 1.0;
         } else if (shape.type === 'png' && !shape.mediaDataUrl && shape.visualSource !== 'shader' && shape.visualSource !== 'solid') {
           rec.material.uniforms.uUseMediaTex.value = 1.0;
           rec.usingLiveStream = false;
+          rec.liveStreamRef = null;
         } else if (shape.type !== 'text') {
           rec.mediaUrl = undefined;
           rec.videoUrl = undefined;
@@ -1273,6 +1561,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           rec.videoAutoplayFallbackMuted = false;
           rec.material.uniforms.uUseMediaTex.value = 0.0;
           rec.usingLiveStream = false;
+          rec.liveStreamRef = null;
         }
 
         if (rec.videoEl && shape.visualSource !== 'video' && shape.visualSource !== 'live_video') {
@@ -1287,7 +1576,8 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             propsRef.current.settings.muteImportedVideos || Boolean(rec.videoAutoplayFallbackMuted);
           rec.videoEl.muted = shouldMute;
           rec.videoEl.loop = vp.loopMode === 'loop';
-          if (vp.playing && rec.videoEl.paused) {
+          const shouldPlay = vp.playing && !vp.freezeFrame && vp.loopMode !== 'reverse';
+          if (shouldPlay && rec.videoEl.paused) {
             const playRec = rec;
             const videoEl = rec.videoEl;
             const p = videoEl.play();
@@ -1301,7 +1591,24 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
               });
             }
           }
-          if (!vp.playing && !rec.videoEl.paused) rec.videoEl.pause();
+          if (!shouldPlay && !rec.videoEl.paused) rec.videoEl.pause();
+          // Smooth software reverse stepping when loopMode === 'reverse'
+          if (vp.playing && !vp.freezeFrame && vp.loopMode === 'reverse' && rec.videoEl.readyState >= 2) {
+            const nowMs = performance.now();
+            const last = rec.lastReverseStepMs ?? nowMs;
+            if (nowMs - last >= 45) {
+              const dt = ((nowMs - last) / 1000) * baseSpeed;
+              rec.lastReverseStepMs = nowMs;
+              const durR = rec.videoEl.duration;
+              if (Number.isFinite(durR) && durR > 0.2) {
+                const startR = Math.max(0, Math.min(durR - 0.05, vp.trimStart * durR));
+                const endR = Math.min(durR, Math.max(startR + 0.05, vp.trimEnd * durR));
+                let nextT = rec.videoEl.currentTime - dt;
+                if (nextT < startR) nextT = endR;
+                rec.videoEl.currentTime = nextT;
+              }
+            }
+          }
           if (rec.videoEl.videoWidth > 0 && rec.videoEl.videoHeight > 0) {
             rec.mediaAspect = rec.videoEl.videoWidth / rec.videoEl.videoHeight;
           }
@@ -1425,9 +1732,27 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 
         const audio = propsRef.current.audioSettings;
         const lv = audioLevelsRef.current;
-        const audioGain = audio.enabled ? Math.min(2.2, lv.bass * audio.sensitivity) : 0;
-        const audioMid = audio.enabled ? Math.min(1.8, lv.mid * audio.sensitivity) : 0;
+        const bandTarget = shape.audioBand ?? audio.audioBand ?? 'full';
+        const bandLevel =
+          bandTarget === 'bass'
+            ? lv.bass
+            : bandTarget === 'mids'
+              ? lv.mid
+              : bandTarget === 'highs'
+                ? lv.treble
+                : lv.energy;
+        const audioGain = audio.enabled ? Math.min(2.2, bandLevel * audio.sensitivity) : 0;
+        const audioMid = audio.enabled
+          ? Math.min(1.8, (bandTarget === 'full' ? lv.mid : bandLevel) * audio.sensitivity)
+          : 0;
         const playlist = propsRef.current.playlistSettings;
+        const isStrobe = Boolean(playlist.strobeActive);
+        const strobeMult = Math.max(1, playlist.strobeSpeedMult ?? 2);
+        const strobeBeatHz =
+          (Math.max(40, Math.min(240, propsRef.current.bpm || 120)) / 60) * strobeMult;
+        const strobePhaseOn = !isStrobe || Math.sin(timeSec * Math.PI * 2 * strobeBeatHz) >= 0;
+        const effectiveBlackout = Boolean(playlist.masterBlackout) || (isStrobe && !strobePhaseOn);
+        const effectiveWhiteout = !playlist.masterBlackout && Boolean(playlist.whiteoutActive) && strobePhaseOn;
 
         // Keyframe Loop Automation modulation
         const auto = shape.automation ?? DEFAULT_AUTOMATION;
@@ -1482,12 +1807,32 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           5,
           1,
         );
-        u.uAudioBass.value = audio.enabled && audio.reactIntensity ? Math.min(1.5, audioGain * 0.75) : 0.0;
-        u.uAudioEnergy.value =
-          audio.enabled && (audio.reactIntensity || audio.reactScale || audio.reactSpeed)
-            ? Math.min(1.5, lv.energy * audio.sensitivity)
+        const isAudioPreset =
+          shape.effect.preset === 'audio_spectrum' ||
+          shape.effect.preset === 'audio_waveform' ||
+          shape.effect.preset === 'audio_radial' ||
+          shape.effect.preset === 'audio_plasma' ||
+          shape.effect.preset === 'audio_ribbons' ||
+          shape.effect.preset === 'audio_particles' ||
+          shape.effect.preset === 'audio_vu_meter' ||
+          shape.effect.preset === 'milkdrop';
+        u.uAudioBass.value =
+          (audio.enabled && audio.reactIntensity) || (isAudioPreset && isStreamLive)
+            ? Math.min(1.5, audioGain * 0.75 || bandLevel * liveSens * 0.9)
             : 0.0;
-        u.uExposure.value = clampFinite(proj.exposure, 0.05, 4, 1);
+        u.uAudioEnergy.value =
+          (audio.enabled && (audio.reactIntensity || audio.reactScale || audio.reactSpeed)) ||
+          (isAudioPreset && isStreamLive)
+            ? Math.min(1.5, (bandTarget === 'full' ? lv.energy : bandLevel) * audio.sensitivity)
+            : 0.0;
+        u.uAudioActive.value = isStreamLive ? 1.0 : 0.0;
+        u.uAudioIdleFlat.value = audio.idleMode === 'flat' ? 1.0 : 0.0;
+        u.uExposure.value = clampFinite(
+          proj.exposure * (isStrobe && strobePhaseOn ? 1.55 : 1.0),
+          0.05,
+          4,
+          1,
+        );
         u.uIsMask.value = shape.isMask ? 1.0 : 0.0;
         u.uMaskInvert.value = shape.maskInvert ? 1.0 : 0.0;
         u.uMaskFeather.value = clampFinite(shape.maskFeather ?? 0.0, 0, 1, 0);
@@ -1533,6 +1878,36 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             }
           }
         }
+        if (shape.visualSource === 'shader' && shape.effect.preset === 'milkdrop') {
+          if (!rec.milkdropEngine || !rec.milkdropTex) {
+            rec.milkdropEngine = new MilkdropCanvasEngine(320, 240);
+            rec.milkdropTex = new THREE.CanvasTexture(rec.milkdropEngine.canvas);
+            rec.milkdropTex.colorSpace = THREE.SRGBColorSpace;
+            rec.milkdropTex.minFilter = THREE.LinearFilter;
+            rec.milkdropTex.magFilter = THREE.LinearFilter;
+            rec.milkdropTex.generateMipmaps = false;
+            rec.milkdropTex.wrapS = THREE.ClampToEdgeWrapping;
+            rec.milkdropTex.wrapT = THREE.ClampToEdgeWrapping;
+          }
+          if (!propsRef.current.settings.disableAppAnimations) {
+            rec.milkdropEngine.render({
+              timeSec: timeSec * playlist.globalSpeed,
+              bass: isStreamLive ? lv.bass * liveSens : 0,
+              mid: isStreamLive ? lv.mid * liveSens : 0,
+              treble: isStreamLive ? lv.treble * liveSens : 0,
+              energy: isStreamLive ? lv.energy * liveSens : 0,
+              isActive: isStreamLive,
+              idleFlat: audio.idleMode === 'flat',
+              waveform: lv.waveform,
+              colorHex: shape.effect.color,
+              secondaryHex: shape.effect.secondaryColor,
+              preset: getActiveMilkdropPreset(),
+            });
+            rec.milkdropTex.needsUpdate = true;
+          }
+          u.uMediaTex.value = rec.milkdropTex;
+          u.uUseMediaTex.value = 1.0;
+        }
         u.uDepthStrength.value = shape.type === 'depth_map' ? clampFinite(shape.depthStrength ?? 0.45, 0, 3, 0.45) : 0.0;
         u.uPinTL.value.set(shape.cornerWarp.tl.x, shape.cornerWarp.tl.y);
         u.uPinTR.value.set(shape.cornerWarp.tr.x, shape.cornerWarp.tr.y);
@@ -1547,13 +1922,33 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           meshArr[i].set(pts[i].x, pts[i].y);
         }
 
-        // Per-shape edge feathering & color grading
+        // Per-shape edge feathering, vignette mask & directional opacity gradient
         const ef = shape.edgeFeather ?? DEFAULT_EDGE_FEATHER;
+        const vig = clampFinite(((shape.vignette ?? 0) / 100) * 0.42, 0, 0.42, 0);
+        let gradTop = 0;
+        let gradRight = 0;
+        let gradBottom = 0;
+        let gradLeft = 0;
+        if (shape.opacityGradient?.enabled) {
+          const strength = clampFinite(
+            Math.max(0, (shape.opacityGradient.startOpacity ?? 1) - (shape.opacityGradient.endOpacity ?? 0)),
+            0,
+            1,
+            0.7,
+          ) * 0.45;
+          const rad = ((shape.opacityGradient.angle ?? 180) * Math.PI) / 180;
+          const dx = Math.sin(rad);
+          const dy = Math.cos(rad);
+          gradTop = Math.max(0, -dy) * strength;
+          gradBottom = Math.max(0, dy) * strength;
+          gradRight = Math.max(0, dx) * strength;
+          gradLeft = Math.max(0, -dx) * strength;
+        }
         u.uEdgeFeather.value.set(
-          clampFinite(ef.top, 0, 0.45, 0),
-          clampFinite(ef.right, 0, 0.45, 0),
-          clampFinite(ef.bottom, 0, 0.45, 0),
-          clampFinite(ef.left, 0, 0.45, 0),
+          clampFinite(Math.max(ef.top, vig, gradTop), 0, 0.45, 0),
+          clampFinite(Math.max(ef.right, vig, gradRight), 0, 0.45, 0),
+          clampFinite(Math.max(ef.bottom, vig, gradBottom), 0, 0.45, 0),
+          clampFinite(Math.max(ef.left, vig, gradLeft), 0, 0.45, 0),
         );
         const cg = shape.colorGrade ?? DEFAULT_COLOR_GRADE;
         u.uBrightness.value = clampFinite(cg.brightness, 0, 4, 1);
@@ -1566,7 +1961,32 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           0,
         );
         u.uGamma.value = clampFinite(cg.gamma, 0.2, 4, 1);
-        u.uBlackout.value = playlist.masterBlackout ? 1.0 : 0.0;
+        u.uBlackout.value = effectiveBlackout ? 1.0 : 0.0;
+        if (shape.chromaKey?.enabled) {
+          const kc = new THREE.Color(shape.chromaKey.color || '#00ff00');
+          u.uChromaKey.value.set(kc.r, kc.g, kc.b, 1.0);
+          u.uChromaParams.value.set(
+            clampFinite(shape.chromaKey.tolerance ?? 0.28, 0.01, 0.9, 0.28),
+            clampFinite(shape.chromaKey.softness ?? 0.12, 0.01, 0.5, 0.12),
+          );
+          u.uChromaExtra.value.set(
+            shape.chromaKey.mode === 'luma' ? 1.0 : 0.0,
+            clampFinite(shape.chromaKey.despill ?? 0, 0, 1, 0),
+            shape.chromaKey.invert ? 1.0 : 0.0,
+            0.0,
+          );
+        } else {
+          u.uChromaKey.value.set(0, 1, 0, 0);
+          u.uChromaExtra.value.set(0, 0, 0, 0);
+        }
+        if (effectiveWhiteout) {
+          u.uTintColor.value.set(1, 1, 1, 1);
+        } else if (shape.colorTint?.enabled && (shape.colorTint.opacity ?? 0) > 0.005) {
+          const tc = new THREE.Color(shape.colorTint.color || '#8B7CF6');
+          u.uTintColor.value.set(tc.r, tc.g, tc.b, clampFinite(shape.colorTint.opacity, 0, 1, 0.35));
+        } else {
+          u.uTintColor.value.set(1, 1, 1, 0);
+        }
         u.uCornerRadius.value =
           shape.type === 'circle' || shape.type === 'outline'
             ? 0.0
@@ -1734,6 +2154,10 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           } else if (fx.type === 'color_cycle') {
             fxColorCycle += sp === 0 ? 0.45 : sp;
             fxColorAmt = Math.max(fxColorAmt, a);
+          } else if (fx.type === 'mirror') {
+            const mv = 0.08 + a * 0.24;
+            if (isPost) postKaleido = Math.max(postKaleido, mv);
+            else preKaleido = Math.max(preKaleido, mv);
           }
         }
         u.uPreFxTile.value = preTile;
@@ -1780,7 +2204,14 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (isDraggingGizmo || propsRef.current.isPresenting || propsRef.current.outputViewMode === 'projector') return;
+      if (
+        isDraggingGizmo ||
+        propsRef.current.isPresenting ||
+        propsRef.current.outputViewMode === 'projector' ||
+        propsRef.current.playlistSettings.showLocked
+      ) {
+        return;
+      }
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
@@ -1959,11 +2390,12 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 
       syncShapes(elapsed);
 
-      // Attach / detach gizmo (hidden while direct on-canvas corner handles are active)
+      // Attach / detach gizmo (hidden while direct on-canvas corner handles are active or showLocked)
       const gizmoActive =
         !state.isPresenting &&
         state.outputViewMode !== 'projector' &&
         !state.directMappingActive &&
+        !state.playlistSettings.showLocked &&
         state.selectedShapeId !== null;
       const selRec = state.selectedShapeId ? records.get(state.selectedShapeId) : undefined;
       const selShape = state.shapes.find((s) => s.id === state.selectedShapeId);
@@ -1980,7 +2412,14 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         transformControls.getHelper().visible = false;
       }
 
-      // Sync keystone homography matrix + 4-way orientation + edge feather + wall tint + blackout
+      // Sync keystone homography matrix + 4-way orientation + edge feather + wall tint + blackout + strobe/whiteout
+      const isStrobe = Boolean(state.playlistSettings.strobeActive);
+      const strobeMult = Math.max(1, state.playlistSettings.strobeSpeedMult ?? 2);
+      const strobeBeatHz = (Math.max(40, Math.min(240, state.bpm || 120)) / 60) * strobeMult;
+      const strobePhaseOn = !isStrobe || Math.sin(elapsed * Math.PI * 2 * strobeBeatHz) >= 0;
+      const effectiveBlackout = Boolean(state.playlistSettings.masterBlackout) || (isStrobe && !strobePhaseOn);
+      const effectiveWhiteout = !state.playlistSettings.masterBlackout && Boolean(state.playlistSettings.whiteoutActive) && strobePhaseOn;
+
       keystoneMaterial.uniforms.uHomographyInv.value.copy(
         computeInverseHomography(state.keystone.corners),
       );
@@ -1989,7 +2428,8 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       const kef = state.keystone.edgeFeather ?? DEFAULT_EDGE_FEATHER;
       keystoneMaterial.uniforms.uEdgeFeather.value.set(kef.top, kef.right, kef.bottom, kef.left);
       keystoneMaterial.uniforms.uWallTint.value.set(state.keystone.wallTint ?? '#FFFFFF');
-      keystoneMaterial.uniforms.uBlackout.value = state.playlistSettings.masterBlackout ? 1.0 : 0.0;
+      keystoneMaterial.uniforms.uBlackout.value = effectiveBlackout ? 1.0 : 0.0;
+      keystoneMaterial.uniforms.uWhiteout.value = effectiveWhiteout ? 1.0 : 0.0;
       keystoneMaterial.uniforms.uShowGrid.value = state.keystone.showTestGrid ? 1.0 : 0.0;
       keystoneMaterial.uniforms.uTestPattern.value =
         TEST_PATTERN_INDEX[state.keystone.testPattern ?? 'none'];
@@ -1997,7 +2437,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       keystoneMaterial.uniforms.uOrientation.value = orientationToFloat(
         state.settings.projectorOrientation,
       );
-      keystoneMaterial.uniforms.uExposure.value = 1.0;
+      keystoneMaterial.uniforms.uExposure.value = isStrobe && strobePhaseOn ? 1.55 : 1.0;
 
       // Render pipeline
       if (state.outputViewMode === 'projector' || state.isPresenting) {
@@ -2170,6 +2610,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       records.clear();
       whiteTex.dispose();
       blackTex.dispose();
+      audioTex.dispose();
       renderTarget.dispose();
       keystoneMaterial.dispose();
       postQuad.geometry.dispose();
@@ -2236,6 +2677,46 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         : background.source === 'camera' && background.isCameraFrozen
           ? background.frozenFrameDataUrl
           : undefined;
+
+  // Keep Mapping Background <video> reliably bound & playing across Android Chrome / WebView / remounts
+  useEffect(() => {
+    if (isPresenting || outputViewMode === 'projector') return;
+    const el = bgVideoLocalRef.current;
+    if (!el) return;
+    videoElementRef.current = el;
+
+    if (!cameraStream || background.source !== 'camera') {
+      if (el.srcObject) {
+        el.srcObject = null;
+      }
+      return;
+    }
+
+    el.muted = true;
+    el.defaultMuted = true;
+    el.playsInline = true;
+    el.autoplay = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.setAttribute('muted', '');
+    el.setAttribute('autoplay', '');
+
+    if (el.srcObject !== cameraStream) {
+      el.removeAttribute('src');
+      el.srcObject = cameraStream;
+    }
+
+    const tryPlay = () => {
+      el.play().catch(() => {});
+    };
+    tryPlay();
+    el.addEventListener('loadedmetadata', tryPlay);
+    el.addEventListener('canplay', tryPlay);
+    return () => {
+      el.removeEventListener('loadedmetadata', tryPlay);
+      el.removeEventListener('canplay', tryPlay);
+    };
+  }, [background.isCameraFrozen, background.source, cameraStream, isPresenting, outputViewMode, showEditorBg, videoElementRef]);
 
   const showKeystoneOverlay =
     !isPresenting &&
@@ -2395,18 +2876,25 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
       >
         {showEditorBg && (
           <div
-            className="pointer-events-none absolute inset-0 overflow-hidden bg-black"
+            className={`pointer-events-none absolute inset-0 overflow-hidden ${
+              background.source === 'camera' ? 'bg-transparent' : 'bg-black'
+            }`}
             style={{ opacity: background.opacity }}
           >
-            {background.source === 'camera' && !background.isCameraFrozen && (
+            {background.source === 'camera' && (
               <video
-                ref={videoElementRef}
+                ref={(node) => {
+                  bgVideoLocalRef.current = node;
+                  if (node) {
+                    videoElementRef.current = node;
+                  }
+                }}
                 autoPlay
                 playsInline
                 muted
                 className={`h-full w-full ${
-                  background.fitMode === 'contain' ? 'object-contain' : 'object-cover'
-                }`}
+                  background.isCameraFrozen ? 'opacity-0' : 'opacity-100'
+                } ${background.fitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
                 style={{
                   transform: `translate(${(background.panX ?? 0) * 100}%, ${(background.panY ?? 0) * 100}%) scale(${(background.flipX ? -1 : 1) * (background.zoom ?? 1)}, ${(background.flipY ? -1 : 1) * (background.zoom ?? 1)})`,
                 }}
@@ -2425,11 +2913,21 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
                 }}
               />
             )}
-            {/* Hidden video handle when frozen so resume works cleanly */}
-            {background.source === 'camera' && background.isCameraFrozen && (
-              <video ref={videoElementRef} autoPlay playsInline muted className="hidden" />
-            )}
           </div>
+        )}
+
+        {bgKeyChecker && !isPresenting && outputViewMode !== 'projector' && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[1]"
+            style={{
+              backgroundImage:
+                'linear-gradient(45deg, #2d293f 25%, transparent 25%), linear-gradient(-45deg, #2d293f 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2d293f 75%), linear-gradient(-45deg, transparent 75%, #2d293f 75%)',
+              backgroundSize: '20px 20px',
+              backgroundPosition: '0 0, 0 10px, 10px -10px, -10px 0px',
+              backgroundColor: '#1d1a29',
+            }}
+          />
         )}
 
         {/* Editor mapping grid overlay (Grid Snap style, Snap Grid, direct mapping, or zoomed-out stage view) */}
@@ -2450,9 +2948,25 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           )}
       </div>
 
-      {/* Keep video ref alive even if background temporarily hidden */}
-      {!showEditorBg && (
-        <video ref={videoElementRef} autoPlay playsInline muted className="hidden" />
+      {/* Tiny rendered host for Live Video Input elements so Android Chrome decodes frames for WebGL */}
+      <div
+        ref={liveVideoHostRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed left-0 top-0 z-0 h-px w-px overflow-hidden opacity-[0.001]"
+      />
+
+      {/* Keep background video ref mounted smoothly even when temporarily hidden */}
+      {!showEditorBg && !isPresenting && outputViewMode !== 'projector' && (
+        <video
+          ref={(node) => {
+            bgVideoLocalRef.current = node;
+            if (node) videoElementRef.current = node;
+          }}
+          autoPlay
+          playsInline
+          muted
+          className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-[0.001]"
+        />
       )}
 
       {/* Precision crosshair overlay while dragging pins */}
@@ -2477,6 +2991,22 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
         />
       )}
 
+      {/* Crisp Blackout Curtain Sweep */}
+      {playlistSettings.masterBlackout && (
+        <div
+          aria-hidden="true"
+          className="lumen-blackout-sweep pointer-events-none absolute inset-0 z-[16] bg-black"
+        />
+      )}
+
+      {/* Whiteout Flash Overlay in Editor Mode */}
+      {!playlistSettings.masterBlackout && playlistSettings.whiteoutActive && outputViewMode === 'editor' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[16] bg-white/90"
+        />
+      )}
+
       {/* Optional Custom Logo Overlay (only when user uploads one in General Settings) */}
       {settings.customLogoDataUrl && (
         <img
@@ -2497,25 +3027,33 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
 
       {/* Layer chips now live inside the collapsible Folder Layer menu in CanvasMappingOverlay */}
 
-      {/* Empty State Pointer (scoped strictly to the Editor pane in Split Preview) */}
+      {/* Empty State with 3D Rotating Particle Projector (scoped strictly to the Editor pane in Split Preview) */}
       {!isPresenting && !hideEmptyState && shapes.length === 0 && (() => {
         const isSplit = outputViewMode === 'split' && Boolean(activeSplitGeom);
         const edW = isSplit && activeSplitGeom ? activeSplitGeom.edW : 999;
         const edH = isSplit && activeSplitGeom ? activeSplitGeom.edH : 999;
         const placement = activeSplitGeom?.placement;
         const narrowPane = isSplit && edW < 270;
-        const compactEmpty = isSplit && (edW < 340 || edH < 300);
+        const compactEmpty = isSplit && (edW < 340 || edH < 360);
         const dockAtEditorBottom = !isSplit || placement !== 'bottom';
+        const dockHiddenNow = bottomDockHidden || (isSplit && autoHideSplitEditorBar);
         const dockOffsetPx = !dockAtEditorBottom
           ? 20
-          : isSplit && autoHideSplitEditorBar
-            ? 14
+          : dockHiddenNow
+            ? 24
             : compactEmpty
               ? 82
-              : 86;
-        const leftClearPx = isSplit && placement === 'left' ? 18 : 12;
-        const rightClearPx = isSplit && placement === 'right' ? 18 : 12;
-        const topClearPx = isSplit && placement !== 'top' ? 54 : 16;
+              : 94;
+        const leftClearPx = isSplit && placement === 'left' ? 18 : 16;
+        const rightClearPx = isSplit && placement === 'right' ? 18 : 16;
+        const topClearPx = isSplit && placement !== 'top' ? 54 : 56;
+        const projectorSize = compactEmpty
+          ? Math.max(120, Math.min(184, Math.min(edW - 40, edH - 140)))
+          : isSplit
+            ? 204
+            : 272;
+        const showProjector = edH >= 200;
+        const showColorPicker = edH >= 260 && edW >= 220;
 
         return (
           <div
@@ -2535,26 +3073,49 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
               paddingLeft: `${leftClearPx}px`,
               paddingRight: `${rightClearPx}px`,
             }}
-            className={`pointer-events-none absolute z-20 flex flex-col overflow-hidden ${
-              narrowPane
-                ? 'items-center justify-end text-center'
-                : dockAtEditorBottom
-                  ? 'items-end justify-end text-right'
-                  : 'items-center justify-center text-center'
-            } ${isSplit ? '' : 'inset-0'}`}
+            className={`pointer-events-none absolute z-20 flex flex-col items-center justify-center overflow-hidden text-center ${
+              isSplit ? '' : 'inset-0'
+            }`}
           >
-            <div className={narrowPane ? 'max-w-[200px]' : 'max-w-full pr-1'}>
+            <div className="flex max-w-full flex-col items-center justify-center">
+              {showProjector && editorProjectorEnabled && (
+                <ParticleProjectorEmptyState
+                  compact={compactEmpty}
+                  sizePx={projectorSize}
+                  showColorPicker={showColorPicker}
+                  showShapePicker={showColorPicker}
+                  interactive
+                  onHide={showColorPicker ? () => setEditorProjectorEnabled(false) : undefined}
+                  className={compactEmpty ? 'mb-2' : 'mb-3'}
+                />
+              )}
+
+              {showProjector && !editorProjectorEnabled && showColorPicker && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => setEditorProjectorEnabled(true)}
+                  className="pointer-events-auto mb-3 rounded-full border border-white/12 bg-[#14111d]/80 px-3 py-1 text-[11px] font-medium text-zinc-300 shadow-md backdrop-blur-md transition-colors hover:border-[#9d7bfa]/60 hover:text-white active:scale-95"
+                >
+                  Show 3D Projector
+                </button>
+              )}
+
               <h3
-                className={`font-bold tracking-tight text-white ${
-                  compactEmpty ? 'text-sm leading-snug' : 'text-lg sm:text-xl'
+                className={`font-bold tracking-tight text-[#F1EFFA] ${
+                  compactEmpty ? 'text-sm leading-snug' : 'text-2xl sm:text-[28px]'
                 }`}
               >
                 {studioMode === 'play' ? 'Add your first visual' : 'Add your first shape'}
               </h3>
-              {edH >= 175 && (
+              {edH >= 165 && (
                 <p
-                  className={`mt-1 leading-relaxed text-zinc-400 ${
-                    narrowPane ? 'text-[11px] leading-snug' : compactEmpty ? 'max-w-[240px] text-[11px]' : 'max-w-[300px] text-xs'
+                  className={`mt-1.5 leading-relaxed text-zinc-400 ${
+                    narrowPane
+                      ? 'max-w-[200px] text-[11px] leading-snug'
+                      : compactEmpty
+                        ? 'max-w-[240px] text-[11px]'
+                        : 'max-w-[300px] text-xs sm:text-[13px]'
                   }`}
                 >
                   {narrowPane || edH < 245
@@ -2567,11 +3128,17 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
                 </p>
               )}
             </div>
-            {dockAtEditorBottom && !(isSplit && autoHideSplitEditorBar) && !narrowPane && (
+
+            {dockAtEditorBottom && !dockHiddenNow && !narrowPane && (
               <div
                 aria-hidden="true"
-                className="mt-1 flex w-10 items-center justify-center text-base font-medium text-[#9d7bfa]/90"
-                style={{ marginRight: compactEmpty ? '2px' : '12px' }}
+                className="absolute bottom-0 right-0 flex w-10 items-center justify-center text-base font-medium text-[#9d7bfa]/90"
+                style={{
+                  marginRight: compactEmpty ? '14px' : '24px',
+                  marginBottom: `calc(var(--lumen-editor-bar-margin, 12px) + env(safe-area-inset-bottom, 0px) + ${
+                    compactEmpty ? 64 : 74
+                  }px)`,
+                }}
               >
                 ↓
               </div>
@@ -2767,6 +3334,7 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
             const pt: Vec2 = corners[key];
             const splitPinDim =
               outputViewMode === 'split' ? 'h-6 w-6 text-[9px]' : pinHandleDim;
+            const handleShape = settings.pinHandleShape ?? 'circle';
             return (
               <button
                 key={key}
@@ -2785,12 +3353,17 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
                     outputViewMode === 'split'
                       ? `clamp(12px, ${pt.y * 100}%, calc(100% - 12px))`
                       : `${pt.y * 100}%`,
-                  transform: 'translate(-50%, -50%)',
+                  transform:
+                    handleShape === 'diamond'
+                      ? 'translate(-50%, -50%) rotate(45deg)'
+                      : 'translate(-50%, -50%)',
                   borderColor: draggingPin === key ? '#FFFFFF' : pinColor,
                   backgroundColor: draggingPin === key ? pinColor : 'rgba(22,20,36,0.9)',
                   color: draggingPin === key ? '#161424' : pinColor,
                 }}
-                className={`pointer-events-auto absolute flex cursor-grab items-center justify-center rounded-full border-2 font-mono font-semibold transition-transform active:cursor-grabbing ${splitPinDim}`}
+                className={`pointer-events-auto absolute flex cursor-grab items-center justify-center border-2 font-mono font-semibold transition-transform active:cursor-grabbing ${
+                  handleShape === 'circle' ? 'rounded-full' : 'rounded-md'
+                } ${splitPinDim}`}
               >
                 {PIN_LABELS[key]}
               </button>
@@ -2868,6 +3441,20 @@ export const ProjectionStage: React.FC<ProjectionStageProps> = ({
           </div>
         );
       })()}
+
+      {/* Directional timeline wipe transition curtain */}
+      {timelineWipe && timelineWipe.progress < 0.999 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[26] bg-black"
+          style={{
+            transform:
+              timelineWipe.dir === 'right'
+                ? `translateX(${timelineWipe.progress * 100}%)`
+                : `translateX(${-timelineWipe.progress * 100}%)`,
+          }}
+        />
+      )}
 
       {/* Context-lost fallback */}
       {contextLost && (

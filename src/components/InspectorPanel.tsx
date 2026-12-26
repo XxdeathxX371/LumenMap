@@ -6,15 +6,22 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FlipHorizontal2,
+  FlipVertical2,
   Grid3X3,
+  GripHorizontal,
   Image as ImageIcon,
   Lock,
+  Maximize2,
   Mic,
+  Minimize2,
   Music,
   Pause,
   Play,
   RotateCcw,
+  Sparkles,
   Square as SquareIcon,
+  Tag,
   Trash2,
   Unlock,
   Upload,
@@ -23,6 +30,7 @@ import {
   AudioReactiveSettings,
   BackgroundSettings,
   BlendModeType,
+  CameraFacingMode,
   CornerPins,
   DEFAULT_AUTOMATION,
   DEFAULT_COLOR_GRADE,
@@ -39,6 +47,15 @@ import {
   SHAPE_LABELS,
   ShowPlaylistSettings,
 } from '../types/studio';
+import {
+  AlignMode,
+  buildCurveMeshWarp,
+  computeAlignedPatches,
+  generateOutlinePoints,
+  SHAPE_COLOR_TAGS,
+} from '../utils/parametricShapes';
+import { getStraightenPatch } from '../utils/stageProjection';
+import { loadCustomSwatches, saveCustomSwatches } from '../utils/studioCustomization';
 
 type InspectorTab = 'layers' | 'effects' | 'projector' | 'calibrate';
 
@@ -52,6 +69,8 @@ interface InspectorPanelProps {
   editKeystonePins: boolean;
   cameraActive: boolean;
   cameraError: string | null;
+  cameraFacingMode?: CameraFacingMode;
+  onChangeCameraFacingMode?: (mode: CameraFacingMode) => void;
   enableMaskMode: boolean;
   onOpenSelectVisual: () => void;
   onSelectShape: (id: string) => void;
@@ -64,13 +83,13 @@ interface InspectorPanelProps {
   onResetKeystone: () => void;
   onToggleEditKeystonePins: () => void;
   onUpdateBackground: (patch: Partial<BackgroundSettings>) => void;
-  onStartCamera: () => void;
+  onStartCamera: (overrideFacing?: CameraFacingMode) => void;
   onStopCamera: () => void;
   onFreezeCamera: () => void;
   onResumeCamera: () => void;
   audioSettings: AudioReactiveSettings;
   audioActive: boolean;
-  audioSource: 'mic' | 'file' | null;
+  audioSource: 'mic' | 'file' | 'system' | null;
   audioFileName: string | null;
   audioError: string | null;
   onUpdateAudioSettings: (patch: Partial<AudioReactiveSettings>) => void;
@@ -87,9 +106,22 @@ interface InspectorPanelProps {
   isMobileDrawer?: boolean;
   panelSizePct?: number;
   onChangePanelSizePct?: (pct: number) => void;
+  onOpenBgRemover?: (shape: MappedShape) => void;
+  isFloating?: boolean;
+  onDragHeaderStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onToggleFloating?: () => void;
+  dockLeft?: boolean;
 }
 
 const PRESET_KEYS: EffectPreset[] = [
+  'audio_spectrum',
+  'audio_waveform',
+  'audio_radial',
+  'audio_plasma',
+  'audio_ribbons',
+  'audio_particles',
+  'audio_vu_meter',
+  'milkdrop',
   'shape_aware_neon',
   'tunnel_vortex',
   'liquid_blobs',
@@ -121,6 +153,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   editKeystonePins,
   cameraActive,
   cameraError,
+  cameraFacingMode = 'environment',
+  onChangeCameraFacingMode,
   enableMaskMode,
   onOpenSelectVisual,
   onSelectShape,
@@ -156,9 +190,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   isMobileDrawer = false,
   panelSizePct = 78,
   onChangePanelSizePct,
+  onOpenBgRemover,
+  isFloating = false,
+  onDragHeaderStart,
+  onToggleFloating,
+  dockLeft = false,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('layers');
   const [activeMeshIdx, setActiveMeshIdx] = useState<number>(4);
+  const [swatchRefresh, setSwatchRefresh] = useState(0);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const pngInputRef = useRef<HTMLInputElement | null>(null);
   const depthInputRef = useRef<HTMLInputElement | null>(null);
@@ -186,28 +226,58 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   return (
     <aside
-      style={!isMobileDrawer ? { width: `${desktopWidthPx}px` } : undefined}
-      className={`flex h-full flex-col border-l border-white/[0.08] bg-[#1a172a] ${
-        isMobileDrawer ? 'w-full border-l-0' : 'shrink-0 transition-[width] duration-100 ease-out'
+      style={!isMobileDrawer && !isFloating ? { width: `${desktopWidthPx}px` } : undefined}
+      className={`flex h-full flex-col bg-[#1a172a] ${
+        isMobileDrawer || isFloating
+          ? 'w-full'
+          : `${dockLeft ? 'border-r' : 'border-l'} border-white/[0.08] shrink-0 transition-[width] duration-100 ease-out`
       }`}
     >
-      {/* Desktop Studio Inspector Panel Size Bar */}
-      {!isMobileDrawer && onChangePanelSizePct && (
-        <div className="flex items-center gap-2 border-b border-white/[0.06] bg-[#161424]/70 px-3 py-2">
+      {/* Desktop Studio Inspector Panel Size / Floating Drag Bar */}
+      {!isMobileDrawer && (onChangePanelSizePct || isFloating || onToggleFloating) && (
+        <div
+          onPointerDown={isFloating ? onDragHeaderStart : undefined}
+          className={`flex items-center gap-2 border-b border-white/[0.06] bg-[#161424]/80 px-3 py-2 ${
+            isFloating ? 'cursor-grab touch-none select-none active:cursor-grabbing' : ''
+          }`}
+        >
+          {isFloating && <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[#8B7CF6]" />}
           <span className="shrink-0 text-[11px] font-semibold text-white">Studio Inspector</span>
-          <input
-            type="range"
-            min={44}
-            max={96}
-            step={1}
-            value={panelSizePct}
-            onChange={(e) => onChangePanelSizePct(Number(e.target.value))}
-            aria-label="Studio Inspector panel size"
-            className="studio-slider ml-auto w-28"
-          />
-          <span className="w-8 text-right font-mono text-[10px] tabular-nums text-[#9E99B8]">
-            {panelSizePct}%
-          </span>
+          {!isFloating && onChangePanelSizePct && (
+            <>
+              <input
+                type="range"
+                min={44}
+                max={96}
+                step={1}
+                value={panelSizePct}
+                onChange={(e) => onChangePanelSizePct(Number(e.target.value))}
+                aria-label="Studio Inspector panel size"
+                className="studio-slider ml-auto w-24"
+              />
+              <span className="w-8 text-right font-mono text-[10px] tabular-nums text-[#9E99B8]">
+                {panelSizePct}%
+              </span>
+            </>
+          )}
+          {onToggleFloating && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onToggleFloating}
+              title={isFloating ? 'Dock Inspector' : 'Float Inspector Window'}
+              aria-label={isFloating ? 'Dock Inspector' : 'Float Inspector Window'}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white ${
+                isFloating || !onChangePanelSizePct ? 'ml-auto' : ''
+              }`}
+            >
+              {isFloating ? (
+                <Minimize2 className="h-3 w-3" />
+              ) : (
+                <Maximize2 className="h-3 w-3" />
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -268,12 +338,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         }`}
                       >
                         <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: shape.effect.color }}
+                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/20"
+                          style={{ backgroundColor: shape.colorTag || shape.effect.color }}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-white">
-                            {shape.name}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-white">
+                              {shape.name}
+                            </span>
+                            {shape.labelBadge && (
+                              <span
+                                className="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none text-white"
+                                style={{
+                                  backgroundColor: shape.colorTag
+                                    ? `${shape.colorTag}40`
+                                    : 'rgba(139,124,246,0.3)',
+                                }}
+                              >
+                                {shape.labelBadge}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-[#9E99B8]">
                             {SHAPE_LABELS[shape.type]} · {EFFECT_LABELS[shape.effect.preset]}
@@ -383,6 +467,268 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+
+                {/* Custom Label Badge & Color Tag */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="flex items-center gap-2">
+                    <Tag className="h-3.5 w-3.5 shrink-0 text-[#9E99B8]" />
+                    <input
+                      type="text"
+                      maxLength={14}
+                      value={selected.labelBadge ?? ''}
+                      onChange={(e) =>
+                        onUpdateShape(selected.id, { labelBadge: e.target.value })
+                      }
+                      placeholder="Tag badge (e.g. L-Wing, DJ)"
+                      className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#161424] px-2.5 py-1 text-[11px] text-white placeholder:text-[#9E99B8]/60 outline-none focus:border-[#8B7CF6]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateShape(selected.id, { colorTag: undefined }, true)}
+                      title="No color tag"
+                      className={`h-5 w-5 rounded-full border text-[9px] text-[#9E99B8] transition-colors ${
+                        !selected.colorTag
+                          ? 'border-white bg-[#161424]'
+                          : 'border-white/15 bg-[#161424] hover:border-white/40'
+                      }`}
+                    >
+                      ×
+                    </button>
+                    {SHAPE_COLOR_TAGS.map((swatch) => {
+                      const active = selected.colorTag === swatch;
+                      return (
+                        <button
+                          key={swatch}
+                          type="button"
+                          onClick={() => onUpdateShape(selected.id, { colorTag: swatch }, true)}
+                          aria-label={`Color tag ${swatch}`}
+                          className={`h-5 w-5 rounded-full transition-transform ${
+                            active ? 'scale-110 ring-2 ring-white' : 'ring-1 ring-white/20 hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: swatch }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Quick Stage Align & Flip Bar */}
+                <div className="space-y-1.5 border-t border-white/[0.08] pt-2.5">
+                  <div className="text-[11px] font-medium text-[#9E99B8]">Align & Flip</div>
+                  <div className="grid grid-cols-6 gap-1">
+                    {(
+                      [
+                        { mode: 'left', label: 'L', title: 'Align left' },
+                        { mode: 'center_x', label: 'CX', title: 'Center horizontally' },
+                        { mode: 'right', label: 'R', title: 'Align right' },
+                        { mode: 'top', label: 'T', title: 'Align top' },
+                        { mode: 'center_y', label: 'CY', title: 'Center vertically' },
+                        { mode: 'bottom', label: 'B', title: 'Align bottom' },
+                      ] as Array<{ mode: AlignMode; label: string; title: string }>
+                    ).map((btn) => (
+                      <button
+                        key={btn.mode}
+                        type="button"
+                        title={btn.title}
+                        onClick={() => {
+                          const [item] = computeAlignedPatches([selected], btn.mode);
+                          if (item) onUpdateShape(item.id, item.patch, true);
+                        }}
+                        className="rounded-lg border border-white/10 bg-[#161424] py-1 font-mono text-[10px] font-semibold text-[#F1EFFA] hover:border-[#8B7CF6]"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateShape(selected.id, { flipH: !selected.flipH }, true)
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10px] font-medium transition-colors ${
+                        selected.flipH
+                          ? 'border-[#8B7CF6] bg-[#8B7CF6]/20 text-white'
+                          : 'border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white'
+                      }`}
+                    >
+                      <FlipHorizontal2 className="h-3.5 w-3.5" />
+                      Flip H
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateShape(selected.id, { flipV: !selected.flipV }, true)
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10px] font-medium transition-colors ${
+                        selected.flipV
+                          ? 'border-[#8B7CF6] bg-[#8B7CF6]/20 text-white'
+                          : 'border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white'
+                      }`}
+                    >
+                      <FlipVertical2 className="h-3.5 w-3.5" />
+                      Flip V
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateShape(selected.id, getStraightenPatch(selected), true)
+                      }
+                      title="Straighten skewed corners and tilt back to a level rectangle"
+                      className="flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#161424] py-1.5 text-[10px] font-medium text-[#34D399] transition-colors hover:border-[#34D399]/60 hover:text-white"
+                    >
+                      <SquareIcon className="h-3.5 w-3.5" />
+                      Square
+                    </button>
+                  </div>
+                </div>
+
+                {/* Parametric Shape Controls */}
+                {selected.parametric &&
+                  (selected.parametric.kind === 'triangle' ||
+                    selected.parametric.kind === 'polygon' ||
+                    selected.parametric.kind === 'arch') && (
+                    <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                      <div className="text-[11px] font-medium text-[#9E99B8]">
+                        Shape Geometry ({selected.parametric.kind})
+                      </div>
+                      {selected.parametric.kind === 'triangle' && (
+                        <label className="flex items-center gap-2 text-xs">
+                          <span className="w-12 text-[11px] text-[#9E99B8]">Peak</span>
+                          <input
+                            type="range"
+                            min={-0.7}
+                            max={0.7}
+                            step={0.05}
+                            value={selected.parametric.skew ?? 0}
+                            onChange={(e) => {
+                              const nextCfg = {
+                                ...selected.parametric!,
+                                skew: parseFloat(e.target.value),
+                              };
+                              onUpdateShape(selected.id, {
+                                parametric: nextCfg,
+                                outlinePoints: generateOutlinePoints(nextCfg),
+                              });
+                            }}
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-10 text-right font-mono text-[10px] tabular-nums text-white">
+                            {(selected.parametric.skew ?? 0).toFixed(2)}
+                          </span>
+                        </label>
+                      )}
+                      {selected.parametric.kind === 'polygon' && (
+                        <>
+                          <label className="flex items-center gap-2 text-xs">
+                            <span className="w-12 text-[11px] text-[#9E99B8]">Sides</span>
+                            <input
+                              type="range"
+                              min={3}
+                              max={12}
+                              step={1}
+                              value={selected.parametric.sides ?? 6}
+                              onChange={(e) => {
+                                const nextCfg = {
+                                  ...selected.parametric!,
+                                  sides: parseInt(e.target.value, 10),
+                                };
+                                onUpdateShape(selected.id, {
+                                  parametric: nextCfg,
+                                  outlinePoints: generateOutlinePoints(nextCfg),
+                                });
+                              }}
+                              className="studio-slider flex-1"
+                            />
+                            <span className="w-10 text-right font-mono text-[10px] tabular-nums text-white">
+                              {selected.parametric.sides ?? 6}
+                            </span>
+                          </label>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-[#9E99B8]">Star Mode</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextCfg = {
+                                  ...selected.parametric!,
+                                  starMode: !selected.parametric!.starMode,
+                                };
+                                onUpdateShape(
+                                  selected.id,
+                                  {
+                                    parametric: nextCfg,
+                                    outlinePoints: generateOutlinePoints(nextCfg),
+                                  },
+                                  true,
+                                );
+                              }}
+                              className={`rounded-md px-2.5 py-0.5 text-[10px] font-semibold ${
+                                selected.parametric.starMode
+                                  ? 'bg-[#8B7CF6] text-white'
+                                  : 'bg-[#161424] text-[#9E99B8]'
+                              }`}
+                            >
+                              {selected.parametric.starMode ? 'Star' : 'Polygon'}
+                            </button>
+                          </div>
+                          {selected.parametric.starMode && (
+                            <label className="flex items-center gap-2 text-xs">
+                              <span className="w-12 text-[11px] text-[#9E99B8]">Inner</span>
+                              <input
+                                type="range"
+                                min={0.22}
+                                max={0.82}
+                                step={0.02}
+                                value={selected.parametric.starInnerRatio ?? 0.48}
+                                onChange={(e) => {
+                                  const nextCfg = {
+                                    ...selected.parametric!,
+                                    starInnerRatio: parseFloat(e.target.value),
+                                  };
+                                  onUpdateShape(selected.id, {
+                                    parametric: nextCfg,
+                                    outlinePoints: generateOutlinePoints(nextCfg),
+                                  });
+                                }}
+                                className="studio-slider studio-slider-emerald flex-1"
+                              />
+                              <span className="w-10 text-right font-mono text-[10px] tabular-nums text-white">
+                                {Math.round((selected.parametric.starInnerRatio ?? 0.48) * 100)}%
+                              </span>
+                            </label>
+                          )}
+                        </>
+                      )}
+                      {selected.parametric.kind === 'arch' && (
+                        <label className="flex items-center gap-2 text-xs">
+                          <span className="w-12 text-[11px] text-[#9E99B8]">Curve</span>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={1.15}
+                            step={0.05}
+                            value={selected.parametric.archHeight ?? 0.85}
+                            onChange={(e) => {
+                              const nextCfg = {
+                                ...selected.parametric!,
+                                archHeight: parseFloat(e.target.value),
+                              };
+                              onUpdateShape(selected.id, {
+                                parametric: nextCfg,
+                                outlinePoints: generateOutlinePoints(nextCfg),
+                              });
+                            }}
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-10 text-right font-mono text-[10px] tabular-nums text-white">
+                            {Math.round((selected.parametric.archHeight ?? 0.85) * 100)}%
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  )}
 
                 {/* Transform sliders */}
                 <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
@@ -636,18 +982,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         ))}
                       </div>
                       <div className="grid grid-cols-4 gap-1">
-                        {(['none', 'pulse', 'fade', 'marquee'] as const).map((an) => (
+                        {(
+                          [
+                            { id: 'none', label: 'None' },
+                            { id: 'marquee', label: 'Scroll' },
+                            { id: 'neon', label: 'Neon' },
+                            { id: 'glitch', label: 'Glitch' },
+                            { id: 'pulse', label: 'Pulse' },
+                            { id: 'rainbow', label: 'Rainbow' },
+                            { id: 'fade', label: 'Fade' },
+                          ] as const
+                        ).map((an) => (
                           <button
-                            key={an}
+                            key={an.id}
                             type="button"
                             onClick={() =>
-                              onUpdateShape(selected.id, { textStyle: { ...ts, animation: an } }, true)
+                              onUpdateShape(selected.id, { textStyle: { ...ts, animation: an.id } }, true)
                             }
-                            className={`rounded-md py-1 text-[10px] capitalize ${
-                              ts.animation === an ? 'bg-[#34D399]/20 text-[#34D399]' : 'bg-[#161424] text-[#9E99B8]'
+                            className={`rounded-md py-1 text-[10px] font-medium ${
+                              ts.animation === an.id
+                                ? 'bg-[#34D399]/20 text-[#34D399]'
+                                : 'bg-[#161424] text-[#9E99B8] hover:text-white'
                             }`}
                           >
-                            {an}
+                            {an.label}
                           </button>
                         ))}
                       </div>
@@ -762,6 +1120,51 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         />
                         <span className="w-8 text-right font-mono text-white">{vp.playbackSpeed.toFixed(1)}×</span>
                       </label>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: 'loop', label: 'Fwd' },
+                            { id: 'reverse', label: 'Rev' },
+                            { id: 'pingpong', label: 'Bounce' },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateShape(
+                                selected.id,
+                                { videoPlayback: { ...vp, loopMode: m.id } },
+                                true,
+                              )
+                            }
+                            className={`rounded-md py-1 text-[10px] font-medium ${
+                              vp.loopMode === m.id
+                                ? 'bg-[#6855D6] text-white'
+                                : 'bg-[#242136] text-[#9E99B8] hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateShape(
+                              selected.id,
+                              { videoPlayback: { ...vp, freezeFrame: !vp.freezeFrame } },
+                              true,
+                            )
+                          }
+                          className={`rounded-md py-1 text-[10px] font-medium ${
+                            vp.freezeFrame
+                              ? 'bg-sky-500/25 text-sky-300'
+                              : 'bg-[#242136] text-[#9E99B8] hover:text-white'
+                          }`}
+                        >
+                          Freeze
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                         <label className="space-y-0.5">
                           <span className="text-[#9E99B8]">Trim Start ({Math.round(vp.trimStart * 100)}%)</span>
@@ -935,6 +1338,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       {selected.mediaFileName ? `Image: ${selected.mediaFileName}` : 'Import Photo / Alpha PNG'}
                     </button>
 
+                    {selected.type === 'png' && onOpenBgRemover && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenBgRemover(selected)}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#8B7CF6]/50 bg-[#6855D6]/20 px-3 py-2 text-xs font-semibold text-white hover:bg-[#6855D6]/35"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#8B7CF6]" />
+                        <span>{selected.mediaDataUrl ? 'Edit / Remove Background' : 'Open Background Remover'}</span>
+                      </button>
+                    )}
+
                     {selected.type === 'depth_map' && (
                       <>
                         <input
@@ -1056,6 +1470,81 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Curved Surface Warp Presets (Cylinder / Dome) */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="text-[11px] font-medium text-[#9E99B8]">Curved Surface Warp</div>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.06] bg-[#161424] p-0.5">
+                    {(
+                      [
+                        { id: 'none', label: 'Flat' },
+                        { id: 'cylinder', label: 'Cylinder' },
+                        { id: 'dome', label: 'Dome' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (selected.curveMode ?? 'none') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const amt =
+                              opt.id === 'none'
+                                ? 0
+                                : Math.abs(selected.curveAmount ?? 0) < 5
+                                  ? 40
+                                  : (selected.curveAmount ?? 40);
+                            onUpdateShape(
+                              selected.id,
+                              {
+                                curveMode: opt.id,
+                                curveAmount: amt,
+                                meshWarpEnabled: opt.id !== 'none',
+                                meshWarp:
+                                  opt.id === 'none'
+                                    ? DEFAULT_MESH_WARP()
+                                    : buildCurveMeshWarp(opt.id, amt),
+                              },
+                              true,
+                            );
+                          }}
+                          className={`rounded-md py-1 text-[10px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#6855D6] text-white'
+                              : 'text-[#9E99B8] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(selected.curveMode ?? 'none') !== 'none' && (
+                    <label className="flex items-center gap-2 text-xs">
+                      <span className="w-12 text-[11px] text-[#9E99B8]">Bend</span>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        step={2}
+                        value={selected.curveAmount ?? 40}
+                        onChange={(e) => {
+                          const amt = parseFloat(e.target.value);
+                          const mode = selected.curveMode ?? 'cylinder';
+                          onUpdateShape(selected.id, {
+                            curveAmount: amt,
+                            meshWarpEnabled: true,
+                            meshWarp: buildCurveMeshWarp(mode, amt),
+                          });
+                        }}
+                        className="studio-slider flex-1"
+                      />
+                      <span className="w-10 text-right font-mono text-[10px] tabular-nums text-white">
+                        {Math.round(selected.curveAmount ?? 40)}%
+                      </span>
+                    </label>
+                  )}
+                </div>
+
                 {/* 3x3 Curved Surface Mesh Warp */}
                 <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
                   <div className="flex items-center justify-between">
@@ -1081,7 +1570,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          onUpdateShape(selected.id, { meshWarp: DEFAULT_MESH_WARP() }, true)
+                          onUpdateShape(
+                            selected.id,
+                            { curveMode: 'none', curveAmount: 0, meshWarp: DEFAULT_MESH_WARP() },
+                            true,
+                          )
                         }
                         className="text-[11px] text-[#34D399] hover:underline"
                       >
@@ -1174,6 +1667,117 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Vignette Mask & Opacity Gradient */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9E99B8]">Vignette & Opacity Fade</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const og = selected.opacityGradient ?? {
+                          enabled: false,
+                          angle: 0,
+                          startOpacity: 100,
+                          endOpacity: 20,
+                        };
+                        onUpdateShape(
+                          selected.id,
+                          { opacityGradient: { ...og, enabled: !og.enabled } },
+                          true,
+                        );
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                        selected.opacityGradient?.enabled
+                          ? 'bg-[#8B7CF6]/25 text-[#c4b5fd]'
+                          : 'bg-[#161424] text-[#9E99B8]'
+                      }`}
+                    >
+                      {selected.opacityGradient?.enabled ? 'Gradient On' : 'Gradient Off'}
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs">
+                    <span className="w-14 text-[11px] text-[#9E99B8]">Vignette</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={2}
+                      value={selected.vignette ?? 0}
+                      onChange={(e) =>
+                        onUpdateShape(selected.id, { vignette: parseFloat(e.target.value) })
+                      }
+                      className="studio-slider studio-slider-emerald flex-1"
+                    />
+                    <span className="w-9 text-right font-mono text-[10px] tabular-nums text-white">
+                      {Math.round(selected.vignette ?? 0)}%
+                    </span>
+                  </label>
+                  {selected.opacityGradient?.enabled && (() => {
+                    const og = selected.opacityGradient!;
+                    return (
+                      <div className="space-y-1.5 rounded-lg bg-[#161424] p-2">
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Angle</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={5}
+                            value={og.angle}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                opacityGradient: { ...og, angle: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(og.angle)}°
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Start</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={2}
+                            value={og.startOpacity}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                opacityGradient: { ...og, startOpacity: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider studio-slider-emerald flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(og.startOpacity)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">End</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={2}
+                            value={og.endOpacity}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                opacityGradient: { ...og, endOpacity: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider studio-slider-emerald flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(og.endOpacity)}%
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {/* Per-Shape Color Grading */}
                 <div className="space-y-1.5 border-t border-white/[0.08] pt-2.5">
                   <div className="flex items-center justify-between">
@@ -1220,6 +1824,409 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </label>
                     );
                   })}
+                </div>
+
+                {/* Live Background Removal (Luma / Chroma Key) */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9E99B8]">BG Removal (Keying)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ck = selected.chromaKey ?? {
+                          enabled: false,
+                          mode: 'luma' as const,
+                          color: '#000000',
+                          tolerance: 0.14,
+                          softness: 0.12,
+                          despill: 0.35,
+                          invert: false,
+                        };
+                        onUpdateShape(
+                          selected.id,
+                          { chromaKey: { ...ck, enabled: !ck.enabled } },
+                          true,
+                        );
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                        selected.chromaKey?.enabled
+                          ? 'bg-[#34D399]/20 text-[#34D399]'
+                          : 'bg-[#161424] text-[#9E99B8]'
+                      }`}
+                    >
+                      {selected.chromaKey?.enabled ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                  {selected.chromaKey?.enabled && (() => {
+                    const ck = selected.chromaKey!;
+                    const mode = ck.mode ?? 'chroma';
+                    return (
+                      <div className="space-y-2 rounded-lg bg-[#161424] p-2">
+                        <div className="flex items-center gap-1">
+                          {(
+                            [
+                              { label: 'Black', color: '#000000', mode: 'luma', tolerance: 0.14, softness: 0.12, despill: 0.35 },
+                              { label: 'White', color: '#ffffff', mode: 'luma', tolerance: 0.16, softness: 0.12, despill: 0.25 },
+                              { label: 'Green', color: '#00ff00', mode: 'chroma', tolerance: 0.32, softness: 0.14, despill: 0.5 },
+                              { label: 'Blue', color: '#0044ff', mode: 'chroma', tolerance: 0.32, softness: 0.14, despill: 0.5 },
+                            ] as const
+                          ).map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() =>
+                                onUpdateShape(
+                                  selected.id,
+                                  {
+                                    chromaKey: {
+                                      ...ck,
+                                      color: preset.color,
+                                      mode: preset.mode,
+                                      tolerance: preset.tolerance,
+                                      softness: preset.softness,
+                                      despill: preset.despill,
+                                    },
+                                  },
+                                  true,
+                                )
+                              }
+                              className={`flex-1 rounded-md border py-1 text-[10px] font-medium ${
+                                ck.color.toLowerCase() === preset.color && mode === preset.mode
+                                  ? 'border-[#34D399] bg-[#34D399]/15 text-white'
+                                  : 'border-white/10 bg-[#242136] text-[#9E99B8]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                          <input
+                            type="color"
+                            value={ck.color}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                chromaKey: { ...ck, color: e.target.value, mode: 'chroma' },
+                              })
+                            }
+                            aria-label="Custom background removal color"
+                            className="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex flex-1 overflow-hidden rounded-md border border-white/10 bg-[#242136]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateShape(
+                                  selected.id,
+                                  { chromaKey: { ...ck, mode: 'luma' } },
+                                  true,
+                                )
+                              }
+                              className={`flex-1 py-1 text-[10px] font-medium ${
+                                mode === 'luma' ? 'bg-[#8B7CF6] text-white' : 'text-[#9E99B8]'
+                              }`}
+                            >
+                              Luma
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateShape(
+                                  selected.id,
+                                  { chromaKey: { ...ck, mode: 'chroma' } },
+                                  true,
+                                )
+                              }
+                              className={`flex-1 py-1 text-[10px] font-medium ${
+                                mode === 'chroma' ? 'bg-[#8B7CF6] text-white' : 'text-[#9E99B8]'
+                              }`}
+                            >
+                              Color
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateShape(
+                                selected.id,
+                                { chromaKey: { ...ck, invert: !ck.invert } },
+                                true,
+                              )
+                            }
+                            className={`rounded-md border px-2.5 py-1 text-[10px] font-medium ${
+                              ck.invert
+                                ? 'border-[#f472b6]/60 bg-[#f472b6]/20 text-[#f9a8d4]'
+                                : 'border-white/10 bg-[#242136] text-[#9E99B8]'
+                            }`}
+                          >
+                            Invert
+                          </button>
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Range</span>
+                          <input
+                            type="range"
+                            min={0.01}
+                            max={0.85}
+                            step={0.01}
+                            value={ck.tolerance}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                chromaKey: { ...ck, tolerance: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(ck.tolerance * 100)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Soft</span>
+                          <input
+                            type="range"
+                            min={0.01}
+                            max={0.45}
+                            step={0.01}
+                            value={ck.softness}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                chromaKey: { ...ck, softness: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider studio-slider-emerald flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(ck.softness * 100)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Clean</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            value={ck.despill ?? 0.35}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                chromaKey: { ...ck, despill: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round((ck.despill ?? 0.35) * 100)}%
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Color-Tint Overlay */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9E99B8]">Color-Tint Overlay</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ct = selected.colorTint ?? {
+                          enabled: false,
+                          color: '#8B7CF6',
+                          opacity: 0.35,
+                        };
+                        onUpdateShape(
+                          selected.id,
+                          { colorTint: { ...ct, enabled: !ct.enabled } },
+                          true,
+                        );
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                        selected.colorTint?.enabled
+                          ? 'bg-[#8B7CF6]/25 text-[#c4b5fd]'
+                          : 'bg-[#161424] text-[#9E99B8]'
+                      }`}
+                    >
+                      {selected.colorTint?.enabled ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                  {selected.colorTint?.enabled && (() => {
+                    const ct = selected.colorTint!;
+                    return (
+                      <div className="space-y-1.5 rounded-lg bg-[#161424] p-2">
+                        <div className="flex items-center gap-1.5">
+                          {SHAPE_COLOR_TAGS.slice(0, 6).map((sw) => (
+                            <button
+                              key={sw}
+                              type="button"
+                              onClick={() =>
+                                onUpdateShape(selected.id, { colorTint: { ...ct, color: sw } })
+                              }
+                              className={`h-5 w-5 rounded-full ${
+                                ct.color === sw ? 'ring-2 ring-white' : 'ring-1 ring-white/20'
+                              }`}
+                              style={{ backgroundColor: sw }}
+                            />
+                          ))}
+                          <input
+                            type="color"
+                            value={ct.color}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                colorTint: { ...ct, color: e.target.value },
+                              })
+                            }
+                            aria-label="Tint color"
+                            className="ml-auto h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px]">
+                          <span className="w-12 text-[#9E99B8]">Mix</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            value={ct.opacity}
+                            onChange={(e) =>
+                              onUpdateShape(selected.id, {
+                                colorTint: { ...ct, opacity: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="studio-slider flex-1"
+                          />
+                          <span className="w-9 text-right font-mono text-[10px] text-white">
+                            {Math.round(ct.opacity * 100)}%
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Shape Media Playlist */}
+                <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9E99B8]">
+                      Media Playlist ({selected.mediaPlaylist?.items.length ?? 0})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pl = selected.mediaPlaylist ?? {
+                          enabled: false,
+                          intervalSec: 8,
+                          items: [],
+                        };
+                        onUpdateShape(
+                          selected.id,
+                          { mediaPlaylist: { ...pl, enabled: !pl.enabled } },
+                          true,
+                        );
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                        selected.mediaPlaylist?.enabled
+                          ? 'bg-[#34D399]/20 text-[#34D399]'
+                          : 'bg-[#161424] text-[#9E99B8]'
+                      }`}
+                    >
+                      {selected.mediaPlaylist?.enabled ? 'Auto On' : 'Off'}
+                    </button>
+                  </div>
+                  {(() => {
+                    const pl = selected.mediaPlaylist ?? {
+                      enabled: false,
+                      intervalSec: 8,
+                      items: [],
+                    };
+                    return (
+                      <div className="space-y-1.5 rounded-lg bg-[#161424] p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={!selected.mediaDataUrl}
+                            onClick={() => {
+                              if (!selected.mediaDataUrl) return;
+                              const nextItem = {
+                                id: `pli_${Date.now()}`,
+                                name: selected.mediaFileName || `Media ${pl.items.length + 1}`,
+                                kind: 'image' as const,
+                                url: selected.mediaDataUrl,
+                              };
+                              onUpdateShape(
+                                selected.id,
+                                {
+                                  mediaPlaylist: {
+                                    ...pl,
+                                    items: [...pl.items, nextItem].slice(0, 12),
+                                  },
+                                },
+                                true,
+                              );
+                            }}
+                            className="flex-1 rounded-lg bg-[#242136] py-1.5 text-[10px] font-semibold text-[#F1EFFA] hover:bg-[#34304a] disabled:opacity-40"
+                          >
+                            + Add Current Image/GIF
+                          </button>
+                        </div>
+                        {pl.items.length > 0 && (
+                          <>
+                            <label className="flex items-center gap-2 text-[10px]">
+                              <span className="w-12 text-[#9E99B8]">Every</span>
+                              <input
+                                type="range"
+                                min={2}
+                                max={60}
+                                step={1}
+                                value={pl.intervalSec}
+                                onChange={(e) =>
+                                  onUpdateShape(selected.id, {
+                                    mediaPlaylist: {
+                                      ...pl,
+                                      intervalSec: parseInt(e.target.value, 10),
+                                    },
+                                  })
+                                }
+                                className="studio-slider flex-1"
+                              />
+                              <span className="w-8 text-right font-mono text-white">
+                                {pl.intervalSec}s
+                              </span>
+                            </label>
+                            <div className="space-y-1">
+                              {pl.items.map((it) => (
+                                <div
+                                  key={it.id}
+                                  className="flex items-center justify-between gap-2 rounded bg-[#242136] px-2 py-1 text-[10px] text-white"
+                                >
+                                  <span className="truncate">{it.name}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateShape(
+                                        selected.id,
+                                        {
+                                          mediaPlaylist: {
+                                            ...pl,
+                                            items: pl.items.filter((x) => x.id !== it.id),
+                                          },
+                                        },
+                                        true,
+                                      )
+                                    }
+                                    className="text-[#9E99B8] hover:text-rose-400"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -1304,6 +2311,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
                       />
                     </label>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-[#9E99B8]">
+                      <span>Palette Swatches (click = Primary, right-click = Accent)</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existing = loadCustomSwatches();
+                          if (!existing.some((s) => s.hex.toLowerCase() === selected.effect.color.toLowerCase())) {
+                            saveCustomSwatches([
+                              ...existing,
+                              {
+                                id: `sw_${Date.now()}`,
+                                name: selected.effect.color.toUpperCase(),
+                                hex: selected.effect.color,
+                              },
+                            ]);
+                          }
+                          setSwatchRefresh((n) => n + 1);
+                        }}
+                        className="font-semibold text-[#8B7CF6] hover:underline"
+                      >
+                        + Save
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" data-swatch-rev={swatchRefresh}>
+                      {loadCustomSwatches().map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          title={`${sw.name} (${sw.hex})`}
+                          onClick={() =>
+                            onUpdateShape(
+                              selected.id,
+                              { effect: { ...selected.effect, color: sw.hex } },
+                              true,
+                            )
+                          }
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            onUpdateShape(
+                              selected.id,
+                              { effect: { ...selected.effect, secondaryColor: sw.hex } },
+                              true,
+                            );
+                          }}
+                          style={{ backgroundColor: sw.hex }}
+                          className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                            selected.effect.color.toLowerCase() === sw.hex.toLowerCase()
+                              ? 'border-white ring-1 ring-white/50'
+                              : 'border-white/25'
+                          }`}
+                        />
+                      ))}
+                    </div>
                   </div>
 
                   <label className="flex items-center gap-2 text-xs">
@@ -1454,6 +2517,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         {label}
                       </button>
                     ))}
+                  </div>
+                  <div className="space-y-1.5 border-t border-white/[0.06] pt-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#9E99B8]">Shape Target Band</span>
+                      <span className="font-mono text-[10px] uppercase text-[#c4b5fd]">
+                        {selected.audioBand ?? 'Inherit'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: undefined, label: 'Auto' },
+                          { id: 'full', label: 'Full' },
+                          { id: 'bass', label: 'Bass' },
+                          { id: 'mids', label: 'Mids' },
+                          { id: 'highs', label: 'Highs' },
+                        ] as const
+                      ).map((band) => {
+                        const isActive = selected.audioBand === band.id;
+                        return (
+                          <button
+                            key={band.label}
+                            type="button"
+                            onClick={() => onUpdateShape(selected.id, { audioBand: band.id }, true)}
+                            className={`rounded-lg border py-1.5 text-[10px] font-semibold transition-colors ${
+                              isActive
+                                ? 'border-[#8B7CF6] bg-[#8B7CF6]/20 text-white'
+                                : 'border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white'
+                            }`}
+                          >
+                            {band.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </>
@@ -1697,11 +2795,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {background.editorOnlyVisible ? 'Visible in Editor Only' : 'Hidden (Pure #000000)'}
               </button>
 
+              {onChangeCameraFacingMode && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#161424] px-2.5 py-1.5">
+                  <span className="text-[11px] font-medium text-[#d5d0eb]">Camera Lens</span>
+                  <div className="flex rounded-md border border-white/10 bg-[#242136] p-0.5 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => onChangeCameraFacingMode('environment')}
+                      className={`rounded px-2.5 py-0.5 transition-colors ${
+                        cameraFacingMode === 'environment'
+                          ? 'bg-[#34D399] text-[#11101b]'
+                          : 'text-[#9E99B8] hover:text-white'
+                      }`}
+                    >
+                      Rear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeCameraFacingMode('user')}
+                      className={`rounded px-2.5 py-0.5 transition-colors ${
+                        cameraFacingMode === 'user'
+                          ? 'bg-[#34D399] text-[#11101b]'
+                          : 'text-[#9E99B8] hover:text-white'
+                      }`}
+                    >
+                      Front
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 {!cameraActive ? (
                   <button
                     type="button"
-                    onClick={onStartCamera}
+                    onClick={() => onStartCamera(cameraFacingMode)}
                     className="flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#161424] px-2.5 py-2 text-xs font-medium text-[#F1EFFA] hover:border-[#34D399]/50"
                   >
                     <Camera className="h-3.5 w-3.5 text-[#34D399]" />

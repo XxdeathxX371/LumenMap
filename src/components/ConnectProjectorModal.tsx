@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  ExternalLink,
   HelpCircle,
   Maximize2,
   Monitor,
@@ -17,6 +16,7 @@ import {
   Search,
   Smartphone,
   Tv,
+  Video,
   Wifi,
   WifiOff,
   X,
@@ -88,9 +88,22 @@ interface ConnectProjectorModalProps {
   onDismissScreenDetailsError?: () => void;
   wsReconnectInfo?: { attempting: boolean; attempt: number; nextRetrySec: number } | null;
   isNativeApk?: boolean;
+  isDesktopApp?: boolean;
+  platformKind?: 'windows-desktop' | 'android-native' | 'web';
+  networkLoopbackOnly?: boolean;
   wirelessScanSupported?: boolean;
   audioSyncActive?: boolean;
   videoSyncActive?: boolean;
+}
+
+function formatAspectRatio(width: number, height: number): string {
+  if (!width || !height || width <= 0 || height <= 0) return '';
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(Math.round(width), Math.round(height));
+  const rw = Math.round(width / d);
+  const rh = Math.round(height / d);
+  if (rw > 40 || rh > 40) return (width / height).toFixed(2) + ':1';
+  return `${rw}:${rh}`;
 }
 
 export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
@@ -140,17 +153,28 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
   onDismissScreenDetailsError,
   wsReconnectInfo,
   isNativeApk = false,
+  isDesktopApp = false,
+  platformKind,
+  networkLoopbackOnly = false,
   wirelessScanSupported = true,
   audioSyncActive = false,
   videoSyncActive = false,
 }) => {
+  const effectivePlatformKind: 'windows-desktop' | 'android-native' | 'web' =
+    platformKind ?? (isDesktopApp ? 'windows-desktop' : isNativeApk ? 'android-native' : 'web');
+  const isLocalOnlyApp = Boolean(isNativeApk || isDesktopApp || networkLoopbackOnly);
+
   const [currentView, setCurrentView] = useState<ConnectModalView>(initialView);
-  const [guidePlatform, setGuidePlatform] = useState<'android' | 'ios' | 'pc'>('android');
+  const [guidePlatform, setGuidePlatform] = useState<'android' | 'ios' | 'pc'>(() =>
+    effectivePlatformKind === 'android-native' ? 'android' : 'pc',
+  );
+  const [guideReturnView, setGuideReturnView] = useState<ConnectModalView>('overview');
+  const [guideContentsOpen, setGuideContentsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedDeviceNote, setCopiedDeviceNote] = useState<string | null>(null);
   const [cablesExpanded, setCablesExpanded] = useState(false);
-  const [advancedRelayOpen, setAdvancedRelayOpen] = useState(false);
   const [detectingScreens, setDetectingScreens] = useState(false);
+  const [advancedRelayOpen, setAdvancedRelayOpen] = useState(false);
   const [showIframeNotice, setShowIframeNotice] = useState(false);
   const [serverInput, setServerInput] = useState(wsServerUrl);
   const [roomInput, setRoomInput] = useState(wsRoomId);
@@ -166,6 +190,8 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setCurrentView(initialView);
+      setGuideReturnView(initialView === 'wired' || initialView === 'wireless' ? initialView : 'overview');
+      setGuideContentsOpen(false);
       setCablesExpanded(false);
       setShowIframeNotice(false);
       setCopiedDeviceNote(null);
@@ -180,10 +206,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
   }, [isOpen, initialView, wsServerUrl, wsRoomId, currentLanSig]);
 
   useEffect(() => {
-    if (isOpen && (wsStatus === 'error' || wsReconnectInfo?.attempting || (isNativeApk && !wsServerUrl))) {
+    if (isOpen && (wsStatus === 'error' || wsReconnectInfo?.attempting || (isLocalOnlyApp && !wsServerUrl))) {
       setAdvancedRelayOpen(true);
     }
-  }, [isOpen, isNativeApk, wsReconnectInfo?.attempting, wsServerUrl, wsStatus]);
+  }, [isOpen, isLocalOnlyApp, wsReconnectInfo?.attempting, wsServerUrl, wsStatus]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -206,8 +232,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
     }
   })();
 
+  const roomInputValid = /^[a-zA-Z0-9_-]{6,32}$/.test(roomInput.trim());
+
   const effectiveFeedUrl = (() => {
-    if (selectedHost === 'current') return projectorFeedUrl;
+    if (selectedHost === 'current' || (isLocalOnlyApp && !relayConfigured)) return projectorFeedUrl;
     try {
       const protocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'https:' : 'http:';
       const url = new URL(`${protocol}//${selectedHost}:${serverPort}/`);
@@ -223,7 +251,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
   const hasShareableFeedUrl = Boolean(
     effectiveFeedUrl &&
       effectiveFeedUrl.startsWith('http') &&
-      !(isNativeApk && !relayConfigured),
+      !(isLocalOnlyApp && !relayConfigured),
   );
 
   useEffect(() => {
@@ -257,20 +285,16 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
 
   if (!isOpen) return null;
 
-  const secondaryScreens = detectedScreens.filter((s) => !s.isPrimary);
-
   const handleCopyUrl = (urlToCopy: string) => {
     onCopyProjectorUrl(urlToCopy);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleDetect = async () => {
-    setDetectingScreens(true);
-    try {
-      await onDetectScreens();
-    } finally {
-      setDetectingScreens(false);
+  const scrollToGuideSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
@@ -281,10 +305,20 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
 
   const lanIpChanged = Boolean(qrLanSnapshot && currentLanSig && qrLanSnapshot !== currentLanSig);
 
+  const handleRunDetectScreens = async () => {
+    if (detectingScreens) return;
+    setDetectingScreens(true);
+    try {
+      await onDetectScreens();
+    } finally {
+      setDetectingScreens(false);
+    }
+  };
+
   const renderStatusDot = (active: boolean) => (
     <span
-      className={`h-2.5 w-2.5 rounded-full transition-colors ${
-        active ? 'bg-[#34D399] ring-2 ring-[#34D399]/40' : 'bg-[#948FB0]'
+      className={`h-2.5 w-2.5 shrink-0 rounded-full transition-colors ${
+        active ? 'bg-[#34D399] ring-2 ring-[#34D399]/35' : 'bg-[#A8A3C4]'
       }`}
       aria-hidden="true"
     />
@@ -292,7 +326,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm touch-manipulation"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] sm:p-4 backdrop-blur-sm touch-manipulation"
       onPointerDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget;
       }}
@@ -306,94 +340,130 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
       aria-modal="true"
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#161424] text-[#F1EFFA] shadow-2xl"
+        className="flex max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-24px))] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#161424] text-[#F1EFFA] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* ======================================================== */}
-        {/* VIEW: WIRED (USB-C to HDMI / Multi-Screen)               */}
+        {/* VIEW: WIRED (USB-C to HDMI Cable — Automatic / Plug-in)  */}
         {/* ======================================================== */}
         {currentView === 'wired' && (
           <div className="flex flex-col h-full overflow-hidden">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-4">
               <button
                 type="button"
-                onClick={() => setCurrentView('overview')}
-                aria-label="Back to overview"
-                className="flex h-11 w-11 items-center justify-center rounded-xl text-[#9E99B8] touch-manipulation transition-colors hover:bg-white/5 hover:text-white active:bg-white/10"
+                onClick={() => (initialView === 'wired' ? onClose() : setCurrentView('overview'))}
+                aria-label={initialView === 'wired' ? 'Close' : 'Back to overview'}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#D5D0EB] touch-manipulation transition-colors hover:bg-white/5 hover:text-white active:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
               >
                 <X className="h-5 w-5" />
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
                 {renderStatusDot(wiredConnected)}
-                <span className={`text-xs font-semibold ${wiredConnected ? 'text-[#34D399]' : 'text-white'}`}>
-                  {wiredConnected ? 'Wired Feed Live' : 'Wired Setup'}
+                <span className={wiredConnected ? 'text-[#34D399]' : 'text-[#A8A3C4]'}>
+                  {wiredConnected ? 'HDMI Feed Live' : 'No Wired Output'}
                 </span>
               </div>
-              <div className="w-9" />
+              <div className="w-11" />
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="flex-1 overflow-y-auto px-5 pb-4 pt-4 space-y-5">
               <div>
-                <h2 className="text-lg font-bold text-white tracking-tight">
-                  Connect via HDMI / USB-C Cable
+                <h2 className="text-xl font-bold text-white tracking-tight leading-snug">
+                  {effectivePlatformKind === 'android-native'
+                    ? 'Connect using a USB-C to HDMI Cable'
+                    : 'Connect an External Display / Projector'}
                 </h2>
-                <p className="mt-0.5 text-xs text-[#9E99B8]">
-                  Uses real OS extended displays or Android dual-screen presentation. Status turns green only when a live receiver responds.
+                <p className="mt-1 text-xs text-[#A8A3C4] leading-relaxed">
+                  {effectivePlatformKind === 'windows-desktop'
+                    ? 'Uses native Windows display enumeration to send the live projector feed straight to an extended HDMI, DisplayPort, or USB-C display.'
+                    : effectivePlatformKind === 'android-native'
+                      ? 'Uses Android DisplayManager and Presentation output to drive an attached USB-C DisplayPort Alt Mode projector automatically.'
+                      : 'Uses the browser Window Management API to locate connected external displays and open a borderless projector window.'}
                 </p>
               </div>
 
-              {/* Native Android Dual-Screen Display Status (when running inside Capacitor APK with Kotlin bridge) */}
-              {nativeDualScreenAvailable && (
-                <div
-                  className={`rounded-2xl border p-4 space-y-1.5 ${
-                    nativeDisplay?.connected
-                      ? 'border-[#34D399]/50 bg-[#34D399]/10'
-                      : 'border-white/[0.08] bg-[#242136]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 text-xs font-semibold">
-                    <Smartphone className={`h-4 w-4 ${nativeDisplay?.connected ? 'text-[#34D399]' : 'text-[#9E99B8]'}`} />
-                    <span className={nativeDisplay?.connected ? 'text-[#34D399]' : 'text-white'}>
-                      {nativeDisplay?.connected
-                        ? `HDMI Projector Attached: ${nativeDisplay.name || 'External Display'}`
-                        : 'Android Dual-Screen Ready — Waiting for USB-C HDMI Cable'}
-                    </span>
-                  </div>
-                  {nativeDisplay?.connected && nativeDisplay.width && nativeDisplay.height && (
-                    <p className="text-[11px] text-[#d5d0eb] tabular-nums">
-                      Native output resolution: {nativeDisplay.width} × {nativeDisplay.height}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Step 1: Detect Real OS Screens */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <Monitor className="h-4 w-4 text-[#9E99B8]" />
-                    <span className="text-sm font-semibold text-white">Connected OS Displays</span>
+              {wiredConnected && (
+                <div className="rounded-2xl border border-[#34D399]/45 bg-[#34D399]/10 p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#34D399]">
+                      {effectivePlatformKind === 'android-native' ? (
+                        <Smartphone className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <Monitor className="h-4 w-4 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {nativeDisplay?.connected
+                          ? `Connected: ${nativeDisplay.name || 'HDMI Projector'}`
+                          : 'Wired Projector Feed Live'}
+                      </span>
+                    </div>
+                    {nativeDisplay?.connected && nativeDisplay.width && nativeDisplay.height && (
+                      <p className="text-[11px] text-[#E5E2F5] tabular-nums pl-6">
+                        Output: {nativeDisplay.width} × {nativeDisplay.height}
+                        {formatAspectRatio(nativeDisplay.width, nativeDisplay.height)
+                          ? ` (${formatAspectRatio(nativeDisplay.width, nativeDisplay.height)})`
+                          : ''}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={handleDetect}
-                    disabled={!screenDetectionSupported || detectingScreens}
-                    className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#161424] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:border-[#8B7CF6]/70 disabled:opacity-50"
+                    onClick={onDisconnectProjector}
+                    className="min-h-[40px] shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                   >
-                    <RefreshCw className={`h-3 w-3 ${detectingScreens ? 'animate-spin' : ''}`} />
-                    {screenDetectionSupported ? 'Detect Displays' : 'Not Supported'}
+                    Disconnect
                   </button>
+                </div>
+              )}
+
+              {/* Real Connected Displays Detection & Routing */}
+              <div className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Monitor className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                    <span className="truncate text-sm font-semibold text-white">Connected Displays</span>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-medium text-[#A8A3C4] tabular-nums">
+                    {detectedScreens.length > 0 ? `${detectedScreens.length} detected` : 'Not scanned'}
+                  </span>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRunDetectScreens}
+                    disabled={!screenDetectionSupported || detectingScreens}
+                    className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#6855D6] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#5B48C4] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${detectingScreens ? 'animate-spin' : ''}`} />
+                    <span>
+                      {detectingScreens
+                        ? 'Detecting Displays…'
+                        : !screenDetectionSupported
+                          ? 'Display Detection Unavailable'
+                          : 'Detect Displays'}
+                    </span>
+                  </button>
+                  {onLaunchProjectorWindow && !nativeDualScreenAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => onLaunchProjectorWindow()}
+                      className="min-h-[44px] shrink-0 rounded-xl border border-white/15 bg-[#161424] px-3.5 text-xs font-semibold text-[#E5E2F5] hover:border-[#8B7CF6]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
+                    >
+                      Open Window
+                    </button>
+                  )}
                 </div>
 
                 {screenDetailsError && (
-                  <div className="flex items-start justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-[11px] text-amber-200 leading-relaxed">
+                  <div className="flex items-start justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-100 leading-relaxed">
                     <span>{screenDetailsError}</span>
                     {onDismissScreenDetailsError && (
                       <button
                         type="button"
                         onClick={onDismissScreenDetailsError}
-                        aria-label="Dismiss display permission notice"
-                        className="shrink-0 rounded-md p-1 hover:bg-white/10"
+                        aria-label="Dismiss message"
+                        className="shrink-0 rounded-lg p-1 text-amber-200 hover:bg-white/10"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -402,227 +472,165 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 )}
 
                 {detectedScreens.length === 0 ? (
-                  <p className="text-xs text-[#9E99B8] leading-relaxed">
+                  <p className="text-xs text-[#A8A3C4] leading-relaxed">
                     {screenDetectionSupported
-                      ? 'Plug in your HDMI projector as an extended display, then click Detect Displays to grant screen placement access.'
-                      : 'Multi-screen detection is unavailable in this mobile WebView/browser. Connect via USB-C HDMI, OS Screen Cast, or open a Room Code relay link below.'}
+                      ? 'Tap Detect Displays to inspect attached monitors and projectors, then choose which screen receives the live output.'
+                      : 'This browser does not support multi-screen enumeration. Use Open Window and drag it onto your projector display, or run the desktop .exe / Android .apk build.'}
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {detectedScreens.map((scr) => (
-                      <div
-                        key={scr.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#161424] px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-white">
-                            {scr.label}
+                    {detectedScreens.map((screen) => {
+                      const isActiveTarget = Boolean(
+                        nativeDisplay?.connected &&
+                          typeof screen.displayId === 'number' &&
+                          nativeDisplay.displayId === screen.displayId,
+                      );
+                      const aspect = formatAspectRatio(screen.width, screen.height);
+                      return (
+                        <div
+                          key={screen.id}
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 ${
+                            isActiveTarget
+                              ? 'border-[#34D399]/50 bg-[#34D399]/10'
+                              : 'border-white/[0.08] bg-[#161424]'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="truncate text-xs font-semibold text-white">
+                                {screen.label}
+                              </span>
+                              <span
+                                className={`shrink-0 text-[10px] font-semibold uppercase tracking-wider ${
+                                  screen.isPrimary ? 'text-[#A8A3C4]' : 'text-[#34D399]'
+                                }`}
+                              >
+                                {screen.isPrimary ? 'Primary' : 'External'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#B6B1CC] tabular-nums">
+                              {screen.width} × {screen.height}
+                              {aspect ? ` · ${aspect}` : ''}
+                              {screen.refreshRate ? ` · ${Math.round(screen.refreshRate)} Hz` : ''}
+                              {` · (${screen.left}, ${screen.top})`}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-[#9E99B8] tabular-nums">
-                            {scr.width} × {scr.height} · {scr.isPrimary ? 'Primary screen' : 'Extended / Projector'}
-                          </div>
+
+                          {isActiveTarget ? (
+                            <button
+                              type="button"
+                              onClick={onDisconnectProjector}
+                              className="min-h-[40px] shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                            >
+                              Stop
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onLaunchProjectorWindow?.(screen)}
+                              disabled={!onLaunchProjectorWindow}
+                              className={`min-h-[40px] shrink-0 rounded-xl px-3 text-xs font-semibold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6] ${
+                                screen.isPrimary
+                                  ? 'border border-white/15 bg-[#242136] text-[#E5E2F5] hover:border-[#8B7CF6]/70'
+                                  : 'bg-[#6855D6] text-white hover:bg-[#5B48C4]'
+                              }`}
+                            >
+                              Project Here
+                            </button>
+                          )}
                         </div>
-                        {!scr.isPrimary && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onLaunchProjectorWindow?.(scr);
-                              onClose();
-                            }}
-                            className="shrink-0 rounded-lg bg-[#6855D6] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#5B48C4]"
-                          >
-                            Send Feed
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    {secondaryScreens.length === 0 && (
-                      <p className="text-[11px] text-amber-300">
-                        Only 1 display detected. Set Windows (Win+P → Extend) or macOS Displays to Extend mode for an HDMI projector.
-                      </p>
-                    )}
+                      );
+                    })}
                   </div>
                 )}
               </div>
 
-              {/* Cable guide */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-2.5">
-                <div className="flex items-start gap-3">
-                  <Cable className="mt-0.5 h-4 w-4 shrink-0 text-[#9E99B8]" />
-                  <p className="text-xs text-[#d5d0eb] leading-relaxed">
-                    Connect USB-C (DisplayPort Alt Mode) on Android or HDMI on PC/Mac to your projector, then switch the projector input to HDMI.
+              {/* Cable & Input Setup Steps */}
+              <div className="space-y-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-[#242136] text-[#E3E0F3]">
+                    <Cable className="h-4 w-4" />
+                  </div>
+                  <div className="flex-1 space-y-2.5 pt-0.5">
+                    <p className="text-xs text-[#E5E2F5] leading-relaxed">
+                      {effectivePlatformKind === 'android-native'
+                        ? 'Connect your Android device’s USB-C port to your projector’s HDMI input (DisplayPort Alt Mode required).'
+                        : 'Connect an HDMI, DisplayPort, or USB-C-to-HDMI cable and set your OS display mode to Extend (Win + P on Windows).'}
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={() => setCablesExpanded(!cablesExpanded)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/12 bg-[#252836] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#303446] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
+                    >
+                      <span>Explore compatible cables</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 text-[#A8A3C4] transition-transform ${cablesExpanded ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+
+                    {cablesExpanded && (
+                      <ul className="list-disc pl-4 space-y-1.5 rounded-2xl border border-white/[0.08] bg-[#1F1D2E] p-3.5 text-xs text-[#C6C1DE] leading-relaxed">
+                        <li>
+                          <strong className="text-white">Android:</strong> USB-C to HDMI adapter or cable with{' '}
+                          <strong className="text-white">DisplayPort Alt Mode</strong> (most Samsung Galaxy, Pixel 8+, and recent flagships). Avoid charge-only USB-C cables.
+                        </li>
+                        <li>
+                          <strong className="text-white">Charging + HDMI Hub:</strong> USB-C hub with HDMI + Power Delivery keeps your phone charged during shows.
+                        </li>
+                        <li>
+                          <strong className="text-white">iPhone / iPad:</strong> USB-C to HDMI adapter (iPhone 15+ &amp; USB-C iPads) or Apple&apos;s Lightning Digital AV Adapter (iPhone 14 &amp; earlier).
+                        </li>
+                        <li>
+                          <strong className="text-white">PC / Mac:</strong> Standard HDMI or USB-C / DisplayPort-to-HDMI cable.
+                        </li>
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-[#242136] text-[#E3E0F3]">
+                    <Video className="h-4 w-4" />
+                  </div>
+                  <p className="pt-2 text-xs text-[#E5E2F5] leading-relaxed">
+                    Switch the projector input to HDMI if it doesn&apos;t show the signal automatically.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCablesExpanded(!cablesExpanded)}
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[#8B7CF6] hover:underline"
-                >
-                  <span>Explore compatible cables</span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${cablesExpanded ? 'rotate-180' : ''}`}
-                  />
-                </button>
-                {cablesExpanded && (
-                  <ul className="list-disc pl-4 space-y-1 rounded-xl border border-white/[0.06] bg-[#161424] p-3 text-xs text-[#9E99B8]">
-                    <li><strong className="text-white">Android:</strong> USB-C to HDMI 4K60 cable with DisplayPort Alt Mode (Galaxy S, Pixel 8+, Motorola Ready For).</li>
-                    <li><strong className="text-white">PD Hub:</strong> USB-C hub with HDMI + Power Delivery keeps your phone charged during live sets.</li>
-                    <li><strong className="text-white">Apple:</strong> USB-C Digital AV Multiport Adapter or Lightning Digital AV Adapter.</li>
-                    <li><strong className="text-white">PC / Mac:</strong> Standard HDMI 2.0/2.1 or DisplayPort-to-HDMI cable.</li>
-                  </ul>
-                )}
               </div>
+            </div>
 
-              {/* Launch Actions */}
-              <div className="space-y-2">
+            <div className="shrink-0 space-y-2.5 border-t border-white/[0.08] px-5 pb-5 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setGuideReturnView('wired');
+                  setCurrentView('guide');
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/15 bg-[#1E1C2D] text-xs font-semibold text-white transition-colors hover:bg-[#28253B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
+              >
+                View Connection Guide
+              </button>
+
+              <div className="flex items-center justify-center gap-4">
                 <button
                   type="button"
                   onClick={() => {
-                    if (isEmbeddedPreview) {
-                      setShowIframeNotice(true);
-                      return;
-                    }
-                    onLaunchProjectorWindow?.();
+                    onOpenSecondaryWindow();
                     onClose();
                   }}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#6855D6] text-sm font-semibold text-white transition-colors hover:bg-[#5B48C4]"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 px-2 text-xs font-medium text-[#C4B5FD] transition-colors hover:text-white"
                 >
-                  <ExternalLink className="h-4 w-4" />
-                  Open Projector Window (?projector=1)
+                  <Monitor className="h-3.5 w-3.5" />
+                  Split Preview
                 </button>
-
-                {showIframeNotice && isEmbeddedPreview ? (
-                  <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 space-y-2 text-[11px] text-amber-200 leading-relaxed">
-                    <p>
-                      Browser popups inside the embedded preview cannot open a second display window. Open the standalone app URL in its own tab (or run locally / via APK) to launch the live projector window.
-                    </p>
-                    {hasShareableFeedUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onCopyProjectorUrl(effectiveFeedUrl);
-                          setCopied(true);
-                          window.setTimeout(() => setCopied(false), 1800);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/40 bg-[#161424] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:border-[#8B7CF6]"
-                      >
-                        {copied ? <Check className="h-3.5 w-3.5 text-[#34D399]" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copied ? 'Feed URL Copied' : 'Copy Feed URL'}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-center text-[#9E99B8]">
-                    Opens a synchronized projector receiver displaying room status until live frames arrive.
-                  </p>
-                )}
-              </div>
-
-              {/* Local Single-Screen Preview / Mirror Tools */}
-              <div className="space-y-2.5 border-t border-white/[0.08] pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9E99B8]">
-                    Single-Screen & Preview Modes
-                  </div>
-                  <span className="text-[10px] font-medium text-[#9E99B8]">
-                    Manual / Local
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#9E99B8] leading-snug">
-                  Available anytime for HDMI mirror cables and layout rehearsal — never marks the projector connected.
-                </p>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onStartBlackoutMode();
-                      onClose();
-                    }}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#242136] px-3 py-2.5 text-xs font-semibold text-white hover:border-[#8B7CF6]/60"
-                  >
-                    <Maximize2 className="h-3.5 w-3.5 text-[#A78BFA]" />
-                    Mirror Blackout
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenSecondaryWindow();
-                      onClose();
-                    }}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#242136] px-3 py-2.5 text-xs font-semibold text-white hover:border-[#8B7CF6]/60"
-                  >
-                    <Monitor className="h-3.5 w-3.5 text-[#8B7CF6]" />
-                    Split Preview
-                  </button>
-                </div>
-
-                <div className="space-y-2.5">
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#9E99B8]">Split Orientation</div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['auto', 'landscape', 'portrait'] as const).map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => onChangeSecondaryOrientation(opt)}
-                          className={`min-h-[38px] rounded-lg border py-1.5 text-xs font-semibold capitalize ${
-                            secondaryOrientation === opt
-                              ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
-                              : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#9E99B8]">Feed Side</div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {(['right', 'left', 'top', 'bottom'] as const).map((pos) => (
-                        <button
-                          key={pos}
-                          type="button"
-                          onClick={() => onChangeSecondaryProjectorPosition(pos)}
-                          className={`min-h-[40px] rounded-lg border py-1.5 text-xs font-semibold capitalize ${
-                            secondaryProjectorPosition === pos
-                              ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
-                              : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
-                          }`}
-                        >
-                          {pos}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={onDisconnectProjector}
-                disabled={!wiredConnected}
-                className="w-full min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/10 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-[#242136]/60 disabled:text-[#948FB0]"
-              >
-                {wiredConnected ? 'Disconnect Live Projector Feed' : 'Disconnect (No Wired Feed Connected)'}
-              </button>
-
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={() => setCurrentView('guide')}
-                  className="text-xs font-medium text-[#9E99B8] hover:text-white"
-                >
-                  Connection Guide
-                </button>
+                <span className="text-white/20" aria-hidden="true">·</span>
                 <button
                   type="button"
                   onClick={() => setCurrentView('wireless')}
-                  className="text-xs font-medium text-[#8B7CF6] hover:underline"
+                  className="min-h-[40px] px-2 text-xs font-medium text-[#A8A3C4] transition-colors hover:text-white"
                 >
-                  Switch to Wireless
+                  Connect wirelessly instead
                 </button>
               </div>
             </div>
@@ -634,24 +642,24 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
         {/* ======================================================== */}
         {currentView === 'wireless' && (
           <div className="flex flex-col h-full overflow-hidden">
-            <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-5">
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-4">
               <button
                 type="button"
                 onClick={() => setCurrentView('overview')}
                 aria-label="Back to overview"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] transition-colors hover:bg-white/5 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#D5D0EB] transition-colors hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
               >
                 <X className="h-5 w-5" />
               </button>
 
               <div className="flex items-center gap-2 text-xs font-semibold">
                 {renderStatusDot(wirelessConnected)}
-                <span className={wirelessConnected ? 'text-[#34D399]' : 'text-[#9E99B8]'}>
+                <span className={wirelessConnected ? 'text-[#34D399]' : 'text-[#A8A3C4]'}>
                   {wirelessConnected ? 'Receiver Connected' : 'No Wireless Receiver'}
                 </span>
               </div>
 
-              <div className="w-9" />
+              <div className="w-11" />
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -659,8 +667,8 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 <h2 className="text-lg font-bold text-white tracking-tight">
                   Wireless Projector Sync
                 </h2>
-                <p className="mt-0.5 text-xs text-[#9E99B8]">
-                  Stream live scene updates through the real WebSocket relay server or cast natively to Android TV / Google TV.
+                <p className="mt-0.5 text-xs text-[#A8A3C4]">
+                  Discover real nearby displays on your Wi-Fi, open system Cast settings, or sync live over a WebSocket relay.
                 </p>
               </div>
 
@@ -680,10 +688,14 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                   </span>
                 </div>
 
-                <p className="text-xs text-[#9E99B8] leading-relaxed">
-                  {wirelessScanSupported
-                    ? 'Scans real nearby displays via local Wi-Fi SSDP/DIAL & mDNS (when running locally) and native Android discovery on the APK. No simulated devices.'
-                    : 'Local mDNS/SSDP scanning is unavailable in this mobile WebView/APK without the native discovery bridge. Use OS Screen Cast, USB-C HDMI, or Room Code relay below.'}
+                <p className="text-xs text-[#A8A3C4] leading-relaxed">
+                  {effectivePlatformKind === 'windows-desktop'
+                    ? 'Scans your local Wi-Fi via real SSDP/DIAL & mDNS multicast packets (allow Windows Firewall access on Private networks if prompted).'
+                    : effectivePlatformKind === 'android-native'
+                      ? 'Scans nearby wireless displays via Android NsdManager (mDNS) and MediaRouter. Requires local Wi-Fi permission on Android 13+.'
+                      : wirelessScanSupported
+                        ? 'Scans real nearby displays via local Wi-Fi SSDP/DIAL & mDNS when hosted locally. Hosted web sandboxes cannot send multicast packets.'
+                        : 'Local mDNS/SSDP scanning is unavailable in this runtime. Use OS Screen Cast, HDMI, or Room Code relay below.'}
                 </p>
 
                 <div className="flex gap-2">
@@ -691,7 +703,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     type="button"
                     disabled={!wirelessScanSupported && wirelessScan.status !== 'scanning'}
                     onClick={wirelessScan.status === 'scanning' ? onCancelWirelessScan : onScanWirelessProjectors}
-                    className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6] ${
                       wirelessScan.status === 'scanning'
                         ? 'border border-amber-400/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
                         : 'bg-[#6855D6] text-white hover:bg-[#5B48C4]'
@@ -719,23 +731,23 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     <button
                       type="button"
                       onClick={onOpenNativeDisplaySettings}
-                      className="min-h-11 shrink-0 whitespace-nowrap rounded-xl border border-white/15 bg-[#161424] px-3 text-[11px] font-semibold text-[#d5d0eb] hover:border-[#8B7CF6]/70"
+                      className="min-h-[44px] shrink-0 whitespace-nowrap rounded-xl border border-white/15 bg-[#161424] px-3.5 text-xs font-semibold text-[#E5E2F5] hover:border-[#8B7CF6]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
                     >
-                      Cast Settings
+                      {effectivePlatformKind === 'windows-desktop' ? 'Windows Cast' : 'Cast Settings'}
                     </button>
                   )}
                 </div>
 
                 {wirelessScan.message && (
                   <p
-                    className={`rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+                    className={`rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
                       wirelessScan.status === 'error'
-                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
                         : wirelessScan.localNetworkReachable === false
-                          ? 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+                          ? 'border-amber-400/30 bg-amber-500/10 text-amber-100'
                           : wirelessScan.devices.length > 0
                             ? 'border-[#34D399]/35 bg-[#34D399]/10 text-[#6EE7B7]'
-                            : 'border-white/[0.08] bg-[#161424] text-[#9E99B8]'
+                            : 'border-white/[0.08] bg-[#161424] text-[#B6B1CC]'
                     }`}
                   >
                     {wirelessScan.message}
@@ -744,50 +756,58 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
 
                 {wirelessScan.devices.length > 0 && (
                   <div className="space-y-2">
-                    {wirelessScan.devices.map((dev: DiscoveredWirelessDevice) => (
-                      <div
-                        key={dev.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#161424] px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-white">
-                            {dev.name}
-                          </div>
-                          <div className="text-[11px] text-[#9E99B8] tabular-nums truncate">
-                            {dev.protocolLabel}
-                            {dev.reachableHint ? ` · ${dev.reachableHint}` : ''}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (dev.source === 'native_android' && nativeWirelessScanAvailable && !dev.address) {
-                              onOpenNativeDisplaySettings();
-                              return;
-                            }
-                            if (presentationSupported && dev.protocolLabel.toLowerCase().includes('cast')) {
-                              onStartPresentationCast();
-                              return;
-                            }
-                            if (dev.address) {
-                              onCopyProjectorUrl(dev.reachableHint || dev.address);
-                              setCopiedDeviceNote(
-                                `Copied ${dev.reachableHint || dev.address}. To project live, use Cast or open the receiver URL / QR below on the projector's browser.`,
-                              );
-                            }
-                          }}
-                          className="shrink-0 min-h-[36px] rounded-lg border border-white/15 bg-[#242136] px-3 py-1.5 text-[11px] font-semibold text-white hover:border-[#8B7CF6]"
+                    {wirelessScan.devices.map((dev: DiscoveredWirelessDevice) => {
+                      const isNativeOsPicker =
+                        (dev.source === 'native_android' || dev.source === 'native_desktop') &&
+                        nativeWirelessScanAvailable &&
+                        !dev.address;
+                      const isCastLike =
+                        presentationSupported && dev.protocolLabel.toLowerCase().includes('cast');
+                      return (
+                        <div
+                          key={dev.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#161424] px-3 py-2.5"
                         >
-                          {presentationSupported && dev.protocolLabel.toLowerCase().includes('cast')
-                            ? 'Cast'
-                            : dev.source === 'native_android' && !dev.address
-                              ? 'Open Picker'
-                              : 'Copy IP'}
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-white">
+                              {dev.name}
+                            </div>
+                            <div className="text-[11px] text-[#A8A3C4] tabular-nums truncate">
+                              {dev.protocolLabel}
+                              {dev.reachableHint ? ` · ${dev.reachableHint}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isNativeOsPicker) {
+                                onOpenNativeDisplaySettings();
+                                return;
+                              }
+                              if (isCastLike) {
+                                onStartPresentationCast();
+                                return;
+                              }
+                              if (dev.address) {
+                                onCopyProjectorUrl(dev.reachableHint || dev.address);
+                                setCopiedDeviceNote(
+                                  `Copied ${dev.reachableHint || dev.address}. To project live, use Cast or open the receiver URL / QR below on the projector's browser.`,
+                                );
+                              }
+                            }}
+                            className="shrink-0 min-h-[40px] rounded-xl border border-white/15 bg-[#242136] px-3 py-1.5 text-xs font-semibold text-white hover:border-[#8B7CF6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
+                          >
+                            {isCastLike
+                              ? 'Cast'
+                              : isNativeOsPicker
+                                ? 'Open Picker'
+                                : 'Copy IP'}
+                          </button>
+                        </div>
+                      );
+                    })}
                     {copiedDeviceNote && (
-                      <p className="rounded-lg border border-[#8B7CF6]/35 bg-[#8B7CF6]/10 px-3 py-2 text-[11px] text-[#e0dcff] leading-relaxed">
+                      <p className="rounded-xl border border-[#8B7CF6]/35 bg-[#8B7CF6]/10 px-3 py-2 text-[11px] text-[#e0dcff] leading-relaxed">
                         {copiedDeviceNote}
                       </p>
                     )}
@@ -840,16 +860,16 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                   </p>
                 )}
 
-                {lanAddresses.length > 0 && (
+                {lanAddresses.length > 0 && !(isLocalOnlyApp && !relayConfigured) && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-[#9E99B8]">Address:</span>
+                    <span className="text-[#A8A3C4]">Address:</span>
                     <button
                       type="button"
                       onClick={() => setSelectedHost('current')}
-                      className={`min-h-[34px] rounded-lg border px-2.5 py-1 font-mono ${
+                      className={`min-h-[36px] rounded-xl border px-2.5 py-1 font-mono ${
                         selectedHost === 'current'
                           ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
-                          : 'border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white'
+                          : 'border-white/10 bg-[#161424] text-[#B6B1CC] hover:text-white'
                       }`}
                     >
                       Current Host
@@ -859,10 +879,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                         key={ip}
                         type="button"
                         onClick={() => setSelectedHost(ip)}
-                        className={`min-h-[34px] rounded-lg border px-2.5 py-1 font-mono ${
+                        className={`min-h-[36px] rounded-xl border px-2.5 py-1 font-mono ${
                           selectedHost === ip
                             ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
-                            : 'border-white/10 bg-[#161424] text-[#9E99B8] hover:text-white'
+                            : 'border-white/10 bg-[#161424] text-[#B6B1CC] hover:text-white'
                         }`}
                       >
                         {ip}
@@ -879,12 +899,12 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                         readOnly
                         value={effectiveFeedUrl}
                         aria-label="Projector receiver URL"
-                        className="flex-1 bg-transparent font-mono text-[11px] text-[#d5d0eb] focus:outline-none truncate"
+                        className="flex-1 bg-transparent font-mono text-[11px] text-[#E5E2F5] focus:outline-none truncate"
                       />
                       <button
                         type="button"
                         onClick={() => handleCopyUrl(effectiveFeedUrl)}
-                        className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-[#242136] px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/10"
+                        className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#242136] px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/10"
                       >
                         {copied ? <Check className="h-3.5 w-3.5 text-[#34D399]" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -904,7 +924,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                         />
                         <div className="space-y-1">
                           <div className="text-xs font-semibold text-white">Tap QR to enlarge</div>
-                          <p className="text-[11px] text-[#9E99B8] leading-relaxed">
+                          <p className="text-[11px] text-[#A8A3C4] leading-relaxed">
                             Scan with a phone, tablet, or smart projector on the same Wi-Fi to join room <span className="font-mono text-white">{wsRoomId}</span>.
                           </p>
                         </div>
@@ -913,11 +933,13 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     {qrError && <p className="text-[11px] text-rose-300">{qrError}</p>}
                   </>
                 ) : (
-                  <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-200 leading-relaxed">
+                  <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-100 leading-relaxed">
                     <span className="font-semibold text-white">No relay configured.</span>{' '}
-                    {isNativeApk
-                      ? 'Android APK runs locally with no remote web server. Enter your PC LAN (ws://) or tunnel (wss://) relay URL below to generate a scannable room link — or use OS Screen Cast / HDMI.'
-                      : 'Enter a reachable ws:// or wss:// relay URL below to share a live projector room link across devices.'}
+                    {effectivePlatformKind === 'windows-desktop'
+                      ? 'The desktop app’s internal server only listens locally (127.0.0.1). Start node server/relay.js on your PC and enter its LAN ws:// URL below to share a QR link — or use Windows Cast (Win + K) / Wired HDMI.'
+                      : effectivePlatformKind === 'android-native'
+                        ? 'Android APK runs locally with no remote web server. Enter your PC LAN (ws://) or tunnel (wss://) relay URL below to generate a scannable room link — or use OS Screen Cast / HDMI.'
+                        : 'Enter a reachable ws:// or wss:// relay URL below to share a live projector room link across devices.'}
                   </div>
                 )}
               </div>
@@ -945,8 +967,8 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                           : wsStatus === 'connecting' || wsReconnectInfo?.attempting
                             ? 'text-amber-300'
                             : wsStatus === 'error'
-                              ? 'text-rose-400'
-                              : 'text-[#948FB0]'
+                              ? 'text-rose-300'
+                              : 'text-[#A8A3C4]'
                       }`}
                     >
                       {wsStatus === 'connected'
@@ -957,12 +979,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                             ? `Retry in ${wsReconnectInfo.nextRetrySec}s`
                             : wsStatus === 'connecting'
                               ? 'Connecting...'
-                              : wsStatus === 'error'
-                                ? 'Offline'
-                                : 'Offline'}
+                              : 'Offline'}
                     </span>
                     <ChevronDown
-                      className={`h-4 w-4 text-[#9E99B8] transition-transform ${
+                      className={`h-4 w-4 text-[#A8A3C4] transition-transform ${
                         advancedRelayOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -972,14 +992,14 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 {advancedRelayOpen && (
                   <form onSubmit={handleWsSubmit} className="space-y-3 border-t border-white/[0.06] p-4">
                     {wsError && (
-                      <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
                         {wsError}
                       </div>
                     )}
 
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <div>
-                        <label htmlFor="ws-server-url" className="block text-[11px] text-[#9E99B8] mb-1">
+                        <label htmlFor="ws-server-url" className="block text-[11px] text-[#B6B1CC] mb-1">
                           Relay WebSocket URL (LAN ws:// or tunnel wss://)
                         </label>
                         <input
@@ -988,14 +1008,14 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                           value={serverInput}
                           onChange={(e) => setServerInput(e.target.value)}
                           placeholder="ws://<lan-ip>:8080/ws/projector or wss://<tunnel>/ws/projector"
-                          className={`w-full rounded-lg border bg-[#161424] px-3 py-2.5 font-mono text-xs text-white placeholder-[#948FB0] focus:outline-none ${
+                          className={`w-full rounded-xl border bg-[#161424] px-3 py-2.5 font-mono text-xs text-white placeholder-[#9E99B8] focus:outline-none ${
                             relayInputValid
                               ? 'border-white/10 focus:border-[#8B7CF6]'
                               : 'border-rose-500/60 focus:border-rose-400'
                           }`}
                         />
-                        <p className="mt-1 text-[10px] leading-relaxed text-[#948FB0]">
-                          Run <span className="font-mono text-[#d5d0eb]">node server/relay.js</span> on your PC for LAN <span className="font-mono">ws://</span>, or paste a <span className="font-mono">wss://</span> tunnel URL.
+                        <p className="mt-1 text-[10px] leading-relaxed text-[#A8A3C4]">
+                          Run <span className="font-mono text-[#E5E2F5]">node server/relay.js</span> on your PC for LAN <span className="font-mono">ws://</span>, or paste a <span className="font-mono">wss://</span> tunnel URL.
                         </p>
                         {!relayInputValid && (
                           <p className="mt-1 text-[10px] text-rose-300">
@@ -1005,21 +1025,30 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                       </div>
                       <div className="flex gap-2">
                         <div className="flex-1">
-                          <label htmlFor="ws-room-id" className="block text-[11px] text-[#9E99B8] mb-1">
-                            Room Code (4–32 chars)
+                          <label htmlFor="ws-room-id" className="block text-[11px] text-[#B6B1CC] mb-1">
+                            Room Code (6–32 chars)
                           </label>
                           <input
                             id="ws-room-id"
                             type="text"
                             value={roomInput}
                             onChange={(e) => setRoomInput(e.target.value)}
-                            className="w-full rounded-lg border border-white/10 bg-[#161424] px-3 py-2.5 font-mono text-xs text-white focus:border-[#8B7CF6] focus:outline-none"
+                            className={`w-full rounded-xl border bg-[#161424] px-3 py-2.5 font-mono text-xs text-white focus:outline-none ${
+                              roomInputValid
+                                ? 'border-white/10 focus:border-[#8B7CF6]'
+                                : 'border-rose-500/60 focus:border-rose-400'
+                            }`}
                           />
+                          {!roomInputValid && (
+                            <p className="mt-1 text-[10px] text-rose-300">
+                              Use 6–32 letters, numbers, dashes, or underscores.
+                            </p>
+                          )}
                         </div>
                         <button
                           type="button"
                           onClick={onRegenerateRoomId}
-                          className="mt-5 min-h-[40px] shrink-0 rounded-lg border border-white/10 bg-[#161424] px-3 py-2 text-[11px] font-semibold text-[#9E99B8] hover:text-white"
+                          className="mt-5 min-h-[42px] shrink-0 rounded-xl border border-white/12 bg-[#161424] px-3 py-2 text-[11px] font-semibold text-[#D5D0EB] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
                           title="Generate new room code"
                         >
                           New Code
@@ -1030,7 +1059,8 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     <div className="flex gap-2">
                       <button
                         type="submit"
-                        className="min-h-[42px] flex-1 rounded-xl bg-[#6855D6] py-2 text-xs font-semibold text-white hover:bg-[#5B48C4]"
+                        disabled={!relayInputValid || !roomInputValid || !serverInput.trim()}
+                        className="min-h-[44px] flex-1 rounded-xl bg-[#6855D6] py-2 text-xs font-semibold text-white hover:bg-[#5B48C4] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {wsStatus === 'connected'
                           ? 'Reconnect Relay'
@@ -1042,7 +1072,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                         <button
                           type="button"
                           onClick={onDisconnectWsRelay}
-                          className="min-h-[42px] rounded-xl border border-white/10 bg-[#161424] px-4 py-2 text-xs font-semibold text-[#9E99B8] hover:text-white"
+                          className="min-h-[44px] rounded-xl border border-white/12 bg-[#161424] px-4 py-2 text-xs font-semibold text-[#D5D0EB] hover:text-white"
                         >
                           Stop
                         </button>
@@ -1097,7 +1127,10 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
               <div className="flex items-center justify-between pt-1">
                 <button
                   type="button"
-                  onClick={() => setCurrentView('guide')}
+                  onClick={() => {
+                    setGuideReturnView('wireless');
+                    setCurrentView('guide');
+                  }}
                   className="text-xs font-medium text-[#9E99B8] hover:text-white"
                 >
                   Connection Guide
@@ -1119,15 +1152,9 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
         {/* ======================================================== */}
         {currentView === 'overview' && (
           <div className="flex flex-col h-full overflow-hidden">
-            <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-5">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className={`flex h-8 w-8 items-center justify-center rounded-full border-2 transition-colors ${
-                    projectorConnected ? 'border-[#34D399]/60' : 'border-[#948FB0]/60'
-                  }`}
-                >
-                  {renderStatusDot(projectorConnected)}
-                </div>
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-4">
+              <div className="flex items-center gap-2.5 pl-1">
+                {renderStatusDot(projectorConnected)}
                 <h2 className="text-base font-bold text-white tracking-tight">
                   Connect Your Projector
                 </h2>
@@ -1136,7 +1163,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] transition-colors hover:bg-white/5 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#D5D0EB] transition-colors hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1211,12 +1238,12 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                   </div>
                   <div>
                     <div className="text-base font-bold text-white">Wired</div>
-                    <div className="text-xs text-[#948FB0]">
+                    <div className="text-xs text-[#A8A3C4]">
                       {wiredConnected ? 'Live HDMI / window feed active' : 'HDMI or USB-C DisplayPort Alt Mode'}
                     </div>
                   </div>
                 </div>
-                <ChevronRight className={`h-5 w-5 ${wiredConnected ? 'text-[#34D399]' : 'text-[#948FB0]'}`} />
+                <ChevronRight className={`h-5 w-5 ${wiredConnected ? 'text-[#34D399]' : 'text-[#A8A3C4]'}`} />
               </button>
 
               {/* Wireless card — unlit unless a real cast or WebSocket receiver is live */}
@@ -1234,20 +1261,50 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                     className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       wirelessConnected
                         ? 'bg-[#34D399] text-[#161424]'
-                        : 'bg-white/5 border border-white/5 text-[#9E99B8]'
+                        : 'bg-white/5 border border-white/5 text-[#A8A3C4]'
                     }`}
                   >
                     <Wifi className="h-6 w-6" />
                   </div>
                   <div>
                     <div className="text-base font-bold text-white">Wireless</div>
-                    <div className="text-xs text-[#948FB0]">
-                      {wirelessConnected ? 'Live cast / WebSocket receiver active' : 'WebSocket relay, QR link, or Cast'}
+                    <div className="text-xs text-[#A8A3C4]">
+                      {wirelessConnected ? 'Live cast / WebSocket receiver active' : 'Discovery, OS Cast, or WebSocket relay'}
                     </div>
                   </div>
                 </div>
-                <ChevronRight className={`h-5 w-5 ${wirelessConnected ? 'text-[#34D399]' : 'text-[#948FB0]'}`} />
+                <ChevronRight className={`h-5 w-5 ${wirelessConnected ? 'text-[#34D399]' : 'text-[#A8A3C4]'}`} />
               </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSecondaryWindow();
+                    onClose();
+                  }}
+                  className={`flex items-center justify-center gap-2 rounded-2xl border px-3 py-3 text-xs font-semibold transition-colors ${
+                    outputViewMode === 'split'
+                      ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
+                      : 'border-white/[0.08] bg-[#242136] text-white hover:border-[#8B7CF6]/60'
+                  }`}
+                >
+                  <Monitor className="h-4 w-4 text-[#8B7CF6]" />
+                  Split Preview
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartBlackoutMode();
+                    onClose();
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-[#242136] px-3 py-3 text-xs font-semibold text-white transition-colors hover:border-[#8B7CF6]/60"
+                >
+                  <Maximize2 className="h-4 w-4 text-[#A78BFA]" />
+                  Mirror Blackout
+                </button>
+              </div>
 
               {outputViewMode !== 'editor' && (
                 <button
@@ -1268,7 +1325,7 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                   onClick={() => setCurrentView('no_projector')}
                   className="text-xs font-medium text-[#9E99B8] hover:text-white transition-colors"
                 >
-                  I don't have a projector
+                  Split layout options &amp; rehearsal
                 </button>
               </div>
             </div>
@@ -1276,80 +1333,297 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
         )}
 
         {/* ======================================================== */}
-        {/* VIEW: CONNECTION GUIDE                                   */}
+        {/* VIEW: CONNECTION GUIDE (Matches Video Layout & Sections) */}
         {/* ======================================================== */}
         {currentView === 'guide' && (
           <div className="flex flex-col h-full overflow-hidden">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-5">
-              <h2 className="text-base font-bold text-white">Connection Guide</h2>
+              <div className="w-9" />
+              <h2 className="text-sm font-semibold text-white">Connection Guide</h2>
               <button
                 type="button"
-                onClick={() => setCurrentView('overview')}
-                aria-label="Back"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] hover:bg-white/5 hover:text-white"
+                onClick={() => setCurrentView(guideReturnView)}
+                aria-label="Close Connection Guide"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9E99B8] transition-colors hover:bg-white/5 hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <h3 className="text-lg font-bold text-white tracking-tight">
-                Connect to a Real Physical Projector
-              </h3>
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Top User Guide Intro */}
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-widest text-[#9E99B8]">
+                  User Guide
+                </div>
+                <h3 className="mt-1 text-2xl font-bold text-white tracking-tight">
+                  Connect a projector
+                </h3>
+                <p className="mt-2 text-xs text-[#C6C1DE] leading-relaxed">
+                  Connect your Android, iPhone, iPad, or computer to a projector with an HDMI cable, screen mirroring, or wireless projector sync.
+                </p>
+              </div>
 
-              <div className="flex rounded-xl bg-[#242136] p-1 border border-white/[0.08]">
-                {(['android', 'ios', 'pc'] as const).map((plat) => (
+              {/* Quick Step Summary Card */}
+              <div className="rounded-2xl border border-white/[0.08] bg-[#1F1D2E] p-4 space-y-3">
+                <div className="text-xs font-semibold text-white">Quick visual overview</div>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-2.5 space-y-1">
+                    <Cable className="mx-auto h-4 w-4 text-[#8B7CF6]" />
+                    <div className="text-[11px] font-semibold text-white">1. Plug Cable</div>
+                    <div className="text-[10px] text-[#9E99B8]">USB-C → HDMI</div>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-2.5 space-y-1">
+                    <Video className="mx-auto h-4 w-4 text-[#8B7CF6]" />
+                    <div className="text-[11px] font-semibold text-white">2. HDMI Input</div>
+                    <div className="text-[10px] text-[#9E99B8]">Select HDMI</div>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-2.5 space-y-1">
+                    <Check className="mx-auto h-4 w-4 text-[#34D399]" />
+                    <div className="text-[11px] font-semibold text-white">3. Auto Live</div>
+                    <div className="text-[10px] text-[#9E99B8]">Turns green</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Platform Segmented Tabs */}
+              <div className="flex rounded-xl border border-white/[0.08] bg-[#242136] p-1">
+                {([
+                  { id: 'ios', label: 'iPhone / iPad' },
+                  { id: 'android', label: 'Android' },
+                  { id: 'pc', label: 'PC / Mac' },
+                ] as const).map((plat) => (
                   <button
-                    key={plat}
+                    key={plat.id}
                     type="button"
-                    onClick={() => setGuidePlatform(plat)}
+                    onClick={() => setGuidePlatform(plat.id)}
                     className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
-                      guidePlatform === plat
-                        ? 'bg-[#6855D6] text-white'
+                      guidePlatform === plat.id
+                        ? 'bg-[#6855D6] text-white shadow-sm'
                         : 'text-[#9E99B8] hover:text-white'
                     }`}
                   >
-                    {plat === 'android' ? 'Android' : plat === 'ios' ? 'iPhone / iPad' : 'PC / Mac'}
+                    {plat.label}
                   </button>
                 ))}
               </div>
 
-              <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#242136] p-4 text-xs text-[#d5d0eb] leading-relaxed">
+              {/* 1. HDMI Cable */}
+              <div id="guide-sec-hdmi" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
+                <h4 className="text-sm font-bold text-white">
+                  1. {guidePlatform === 'android' ? 'USB-C → HDMI cable' : 'HDMI cable'} (recommended — no lag)
+                </h4>
+
                 {guidePlatform === 'android' && (
-                  <ul className="list-disc pl-4 space-y-2">
-                    <li>Plug a USB-C to HDMI (DisplayPort Alt Mode) adapter into your Android phone/tablet and projector.</li>
-                    <li>For true dual-screen output (controls on phone, clean feed on projector), copy the provided <span className="font-mono text-white">android-native/*.kt</span> files into your Capacitor Android project before building the APK.</li>
-                    <li>Without the native Kotlin files, use <strong>Mirror Blackout</strong> for single-screen USB-C mirroring.</li>
-                  </ul>
+                  <>
+                    <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                      <li>
+                        <strong className="text-white">USB-C → HDMI adapter</strong> or a{' '}
+                        <strong className="text-white">USB-C-to-HDMI cable</strong>. Your phone or tablet must support video output over USB-C (DisplayPort Alt Mode); most Samsung Galaxy, Pixel 8+, and recent flagships do.
+                      </li>
+                      <li>
+                        Plug in, switch the projector&apos;s input to HDMI. The app connects automatically — the projector button turns green.
+                      </li>
+                    </ul>
+                    <div className="rounded-xl border border-[#8B7CF6]/35 bg-[#8B7CF6]/10 p-3 text-xs text-[#DFDAFF] leading-relaxed">
+                      <strong className="text-white">Tip:</strong> If your phone offers a desktop mode (e.g. Samsung DeX) when you plug in, choose screen mirroring instead so LumenMap can take over the external display.
+                    </div>
+                  </>
                 )}
+
                 {guidePlatform === 'ios' && (
-                  <ul className="list-disc pl-4 space-y-2">
-                    <li>Use the USB-C Digital AV Adapter (iPhone 15+/USB-C iPad) or Lightning Digital AV Adapter.</li>
-                    <li>Switch the projector input to HDMI and launch <strong>Mirror Blackout</strong> or open the QR feed URL via Safari on a smart projector.</li>
+                  <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                    <li>
+                      On Home, tap <strong className="text-white">Connect Projector → Wired</strong>. Check the adapter your device needs:
+                    </li>
+                    <li>
+                      <strong className="text-white">USB-C iPhone/iPad:</strong> A USB-C → HDMI adapter (or USB-C-to-HDMI cable) for iPhone 15 and later and USB-C iPads. Any adapter that supports video out works.
+                    </li>
+                    <li>
+                      <strong className="text-white">Lightning iPhone/iPad:</strong> Apple&apos;s Lightning Digital AV Adapter, for iPhone 5 through 14 and iPhone SE.
+                    </li>
+                    <li>
+                      Plug the adapter into your device and an HDMI cable into the projector, then switch the projector input to HDMI.
+                    </li>
                   </ul>
                 )}
+
                 {guidePlatform === 'pc' && (
-                  <ul className="list-disc pl-4 space-y-2">
-                    <li>Plug your projector into HDMI/DisplayPort and set OS display mode to <strong>Extend</strong> (<span className="font-mono text-white">Win + P</span> on Windows).</li>
-                    <li>Open <strong>Wired → Detect Displays</strong>, then click <strong>Send Feed</strong> on the projector screen.</li>
-                    <li>For Wi-Fi smart projectors on the same LAN, open <strong>Wireless</strong>, pick your LAN IP, and scan the QR code from the projector browser.</li>
+                  <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                    <li>
+                      Connect your computer to the projector with an HDMI or USB-C / DisplayPort-to-HDMI cable.
+                    </li>
+                    <li>
+                      Set your OS display mode to <strong className="text-white">Extend</strong> (<span className="font-mono text-white">Win + P</span> on Windows or Displays → Extended on macOS).
+                    </li>
+                    <li>
+                      Switch the projector input to HDMI and drag or open the projector feed onto the extended screen.
+                    </li>
                   </ul>
+                )}
+              </div>
+
+              {/* 2. Screen Mirroring */}
+              <div id="guide-sec-mirror" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
+                <h4 className="text-sm font-bold text-white">
+                  2. {guidePlatform === 'ios' ? 'AirPlay / Screen mirroring' : 'Screen mirroring (Smart View / Miracast)'}
+                </h4>
+
+                {guidePlatform === 'android' && (
+                  <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                    <li>
+                      Open Quick Settings → <strong className="text-white">Smart View / Screen Mirroring</strong> (the name depends on your phone) → choose your projector or Miracast receiver. LumenMap takes over the mirrored screen with the projector output.
+                    </li>
+                    <li>
+                      If it doesn&apos;t take over, disconnect and reconnect the mirroring, or select the mirroring input on the projector.
+                    </li>
+                  </ul>
+                )}
+
+                {guidePlatform === 'ios' && (
+                  <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                    <li>
+                      Open Control Center → <strong className="text-white">Screen Mirroring</strong> and choose your AirPlay projector or Apple TV.
+                    </li>
+                    <li>
+                      Use <strong className="text-white">Mirror Blackout</strong> (under &quot;I don&apos;t have a projector&quot;) if you want clean full-screen projection while mirroring.
+                    </li>
+                  </ul>
+                )}
+
+                {guidePlatform === 'pc' && (
+                  <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                    <li>
+                      Use Windows Cast (<span className="font-mono text-white">Win + K</span>) or macOS AirPlay Display to connect to a Miracast or AirPlay projector, or cast directly from Chrome via <strong className="text-white">Wireless → Cast to Projector Display</strong>.
+                    </li>
+                  </ul>
+                )}
+              </div>
+
+              {/* 3. Wireless Sync / Smart Projector */}
+              <div id="guide-sec-wireless" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
+                <h4 className="text-sm font-bold text-white">
+                  3. Wireless Sync (Android TV / Google TV / Browser)
+                </h4>
+                <p className="text-xs text-[#D5D0EB] leading-relaxed">
+                  Open <strong className="text-white">Wireless</strong> in LumenMap and scan the QR code (or open the receiver URL / Room Code) on your smart projector, Android TV browser, or second device on the same Wi-Fi.
+                </p>
+                <p className="text-xs text-[#D5D0EB] leading-relaxed">
+                  Projector without Android TV or Google TV? Plug a laptop, second phone, or Chromecast/streaming stick with a browser into its HDMI port and open the receiver link there.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCurrentView('wireless')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#8B7CF6] hover:underline"
+                >
+                  Wireless setup step by step →
+                </button>
+              </div>
+
+              {/* Check the connection */}
+              <div id="guide-sec-check" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-2">
+                <h4 className="text-sm font-bold text-white">Check the connection</h4>
+                <p className="text-xs text-[#D5D0EB] leading-relaxed">
+                  In Mapping and Play, the projector button at the top is unlit when nothing is connected (tap it to connect) and green when the projector is live. With a live connection, tap Disconnect to end the feed.
+                </p>
+              </div>
+
+              {/* Not connecting? */}
+              <div id="guide-sec-troubleshoot" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-2.5">
+                <h4 className="text-sm font-bold text-white">Not connecting?</h4>
+                <ul className="list-disc pl-4 space-y-2 text-xs text-[#D5D0EB] leading-relaxed">
+                  <li>Check the projector is on the right HDMI input.</li>
+                  <li>
+                    Try another cable/adapter — some &quot;charge only&quot; USB-C cables carry no video, and not every phone supports video out.
+                  </li>
+                  <li>
+                    Wireless Room Sync needs both devices on the same Wi-Fi (or a reachable <span className="font-mono text-white">wss://</span> relay); Miracast doesn&apos;t, but the projector must support it (or use a dongle). Refresh the receiver page and re-scan the QR code if it stalls.
+                  </li>
+                </ul>
+              </div>
+
+              {/* Common questions */}
+              <div id="guide-sec-faq" className="rounded-2xl border border-white/[0.08] bg-[#242136] p-4 space-y-3">
+                <h4 className="text-sm font-bold text-white">Common questions</h4>
+
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-white">
+                    Which adapter does my phone need?
+                  </div>
+                  <p className="text-xs text-[#B6B1CC] leading-relaxed">
+                    iPhone 15 and later and USB-C Android phones/iPads use a USB-C to HDMI adapter (with DisplayPort Alt Mode on Android). iPhone 14 and earlier (and iPhone SE) use Apple&apos;s Lightning Digital AV Adapter.
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-white">
+                    The projector only shows the idle LumenMap screen — is that right?
+                  </div>
+                  <p className="text-xs text-[#B6B1CC] leading-relaxed">
+                    Yes. That&apos;s the idle receiver screen and means you&apos;re connected. Open a project in Mapping or Play to send your shapes and visuals.
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-white">
+                    Is a cable or wireless better?
+                  </div>
+                  <p className="text-xs text-[#B6B1CC] leading-relaxed">
+                    A cable has no lag and the best picture, so it&apos;s best for music-synced shows. Screen mirroring and Wireless Sync are handy when a cable can&apos;t reach the projector.
+                  </p>
+                </div>
+              </div>
+
+              {/* Guide contents collapsible */}
+              <div className="rounded-2xl border border-white/[0.08] bg-[#242136] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setGuideContentsOpen((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-[#D5D0EB] hover:bg-white/[0.03]"
+                >
+                  <span className="flex items-center gap-2">
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 transition-transform ${guideContentsOpen ? 'rotate-90' : ''}`}
+                    />
+                    Guide contents
+                  </span>
+                </button>
+                {guideContentsOpen && (
+                  <div className="border-t border-white/[0.06] px-4 py-2.5 grid grid-cols-2 gap-1.5 text-xs">
+                    {[
+                      { id: 'guide-sec-hdmi', label: '1. HDMI Cable' },
+                      { id: 'guide-sec-mirror', label: '2. Screen Mirroring' },
+                      { id: 'guide-sec-wireless', label: '3. Wireless Sync' },
+                      { id: 'guide-sec-check', label: 'Check Connection' },
+                      { id: 'guide-sec-troubleshoot', label: 'Not Connecting?' },
+                      { id: 'guide-sec-faq', label: 'Common Questions' },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => scrollToGuideSection(item.id)}
+                        className="rounded-lg px-2 py-1.5 text-left text-[#9E99B8] hover:bg-white/5 hover:text-white"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
               <button
                 type="button"
-                onClick={() => setCurrentView('overview')}
-                className="flex h-11 w-full items-center justify-center rounded-2xl bg-[#6855D6] text-xs font-semibold text-white hover:bg-[#5B48C4]"
+                onClick={() => setCurrentView(guideReturnView)}
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#6855D6] text-xs font-semibold text-white hover:bg-[#5B48C4]"
               >
-                Back to Connection Options
+                Back
               </button>
             </div>
           </div>
         )}
 
         {/* ======================================================== */}
-        {/* VIEW: NO PROJECTOR                                       */}
+        {/* VIEW: NO PROJECTOR (Rehearsal / Single-Screen / Desktop) */}
         {/* ======================================================== */}
         {currentView === 'no_projector' && (
           <div className="flex flex-col h-full overflow-hidden">
@@ -1370,22 +1644,82 @@ export const ConnectProjectorModal: React.FC<ConnectProjectorModalProps> = ({
                 <div className="flex items-center gap-3">
                   <HelpCircle className="h-5 w-5 text-[#8B7CF6]" />
                   <div>
-                    <h3 className="text-sm font-bold text-white">Map & test without hardware</h3>
+                    <h3 className="text-sm font-bold text-white">Map &amp; test without hardware</h3>
                     <p className="text-xs text-[#9E99B8]">No fake connection indicator will turn green.</p>
                   </div>
                 </div>
-                <div className="space-y-2 text-xs text-[#d5d0eb]">
-                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-3">
-                    <div className="font-semibold text-white">1. Split Preview Mode</div>
-                    <p className="mt-1 text-[#9E99B8]">
-                      Preview the warped pure-black output right beside the editor.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-3">
-                    <div className="font-semibold text-white">2. Any TV or Second Browser Tab</div>
-                    <p className="mt-1 text-[#9E99B8]">
-                      Open <span className="font-mono text-white">?projector=1</span> on a second monitor, TV, or phone to test real live sync over BroadcastChannel or WebSocket.
-                    </p>
+
+                <div className="space-y-2.5 text-xs text-[#d5d0eb]">
+                  <div className="rounded-xl border border-white/[0.06] bg-[#161424] p-3 space-y-3">
+                    <div>
+                      <div className="font-semibold text-white">Single-Screen Rehearsal</div>
+                      <p className="mt-1 text-[#9E99B8]">
+                        Preview the warped pure-black output side-by-side with <strong className="text-white">Split Preview</strong> or full-screen with <strong className="text-white">Mirror Blackout</strong>.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onStartBlackoutMode();
+                          onClose();
+                        }}
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#242136] px-3 py-2 text-xs font-semibold text-white hover:border-[#8B7CF6]/60"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5 text-[#A78BFA]" />
+                        Mirror Blackout
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenSecondaryWindow();
+                          onClose();
+                        }}
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#242136] px-3 py-2 text-xs font-semibold text-white hover:border-[#8B7CF6]/60"
+                      >
+                        <Monitor className="h-3.5 w-3.5 text-[#8B7CF6]" />
+                        Split Preview
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11px] font-medium text-[#9E99B8]">Split Orientation</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['auto', 'landscape', 'portrait'] as const).map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => onChangeSecondaryOrientation(opt)}
+                            className={`rounded-lg border py-1 text-[11px] font-semibold capitalize ${
+                              secondaryOrientation === opt
+                                ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
+                                : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium text-[#9E99B8]">Feed Side</div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['right', 'left', 'top', 'bottom'] as const).map((pos) => (
+                          <button
+                            key={pos}
+                            type="button"
+                            onClick={() => onChangeSecondaryProjectorPosition(pos)}
+                            className={`rounded-lg border py-1 text-[11px] font-semibold capitalize ${
+                              secondaryProjectorPosition === pos
+                                ? 'border-[#8B7CF6] bg-[#6855D6] text-white'
+                                : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
+                            }`}
+                          >
+                            {pos}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>

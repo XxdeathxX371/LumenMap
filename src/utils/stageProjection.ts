@@ -446,3 +446,57 @@ export function resetOutlineToQuad(shape: MappedShape): MappedShape {
     },
   };
 }
+
+/**
+ * Returns a clean patch that straightens skewed corner warp, rotation tilt, and edge curves
+ * back into a level rectangle while preserving the shape's current position, scale, flip, and rounding.
+ */
+export function getStraightenPatch(shape: MappedShape): Partial<MappedShape> {
+  if (shape.type === 'outline') {
+    const pts = shape.outlinePoints ?? [];
+    if (pts.length === 4) {
+      const centered = getOutlineCenteredLocalPoints(pts);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of centered) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const hw = +Math.max(0.15, (maxX - minX) * 0.5).toFixed(4);
+      const hh = +Math.max(0.15, (maxY - minY) * 0.5).toFixed(4);
+      return {
+        rotation: { x: 0, y: 0, z: 0 },
+        edgeCurves: undefined,
+        bendAmount: 0,
+        outlinePoints: [
+          { x: -hw, y: hh },
+          { x: hw, y: hh },
+          { x: hw, y: -hh },
+          { x: -hw, y: -hh },
+        ],
+      };
+    }
+    return {
+      rotation: { x: 0, y: 0, z: 0 },
+      edgeCurves: undefined,
+      bendAmount: 0,
+    };
+  }
+
+  return {
+    rotation: { x: 0, y: 0, z: 0 },
+    cornerWarp: {
+      tl: { x: 0, y: 0 },
+      tr: { x: 0, y: 0 },
+      br: { x: 0, y: 0 },
+      bl: { x: 0, y: 0 },
+    },
+    edgeCurves: undefined,
+    bendAmount: 0,
+  };
+}
+

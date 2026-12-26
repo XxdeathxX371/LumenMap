@@ -34,6 +34,8 @@ function ensureManifestPermissions() {
     '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
@@ -58,6 +60,12 @@ function ensureManifestPermissions() {
   }
   if (!xml.includes('android:hardwareAccelerated=')) {
     xml = xml.replace('<application', '<application\n        android:hardwareAccelerated="true"');
+  }
+  if (!xml.includes('AudioLoopbackService')) {
+    xml = xml.replace(
+      '</application>',
+      '        <service\n            android:name=".AudioLoopbackService"\n            android:exported="false"\n            android:foregroundServiceType="mediaProjection" />\n    </application>',
+    );
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
@@ -106,7 +114,7 @@ function copyNativeBridgeFiles() {
     fs.unlinkSync(legacyJavaMain);
     console.log(`✓ Removed conflicting ${path.relative(rootDir, legacyJavaMain)}`);
   }
-  for (const file of ['MainActivity.kt', 'ProjectorPresentation.kt']) {
+  for (const file of ['MainActivity.kt', 'ProjectorPresentation.kt', 'AudioLoopbackService.kt']) {
     const src = path.join(nativeDir, file);
     const dst = path.join(javaPkgDir, file);
     if (fs.existsSync(src)) {

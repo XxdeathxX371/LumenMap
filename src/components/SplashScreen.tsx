@@ -3,11 +3,17 @@ import { LUMENMAP_ICON_URL } from '../types/studio';
 
 interface SplashScreenProps {
   disableAnimations?: boolean;
+  customTitle?: string;
+  customSubtitle?: string;
+  skipSplash?: boolean;
   onFinish: () => void;
 }
 
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   disableAnimations = false,
+  customTitle = 'LumenMap',
+  customSubtitle = 'Projection Mapping Studio',
+  skipSplash = false,
   onFinish,
 }) => {
   const [progressStarted, setProgressStarted] = useState(disableAnimations);
@@ -23,7 +29,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   const handleSkip = useCallback(() => {
     if (doneRef.current) return;
-    if (disableAnimations) {
+    if (disableAnimations || skipSplash) {
       finishOnce();
       return;
     }
@@ -32,9 +38,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       window.clearTimeout(finishTimerRef.current);
     }
     finishTimerRef.current = window.setTimeout(finishOnce, 220);
-  }, [disableAnimations, finishOnce]);
+  }, [disableAnimations, finishOnce, skipSplash]);
 
   useEffect(() => {
+    if (skipSplash) {
+      finishOnce();
+      return;
+    }
     let rafId = 0;
     if (!disableAnimations) {
       rafId = window.requestAnimationFrame(() => {
@@ -64,13 +74,18 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [disableAnimations, finishOnce, handleSkip]);
+  }, [disableAnimations, finishOnce, handleSkip, skipSplash]);
+
+  if (skipSplash) return null;
+
+  const trimmedTitle = customTitle.trim() || 'LumenMap';
+  const isDefaultBrand = trimmedTitle.toLowerCase() === 'lumenmap';
 
   return (
     <div
       onClick={handleSkip}
       role="status"
-      aria-label="Loading LumenMap Studio"
+      aria-label={`Loading ${trimmedTitle}`}
       className={`fixed inset-0 z-[100] flex cursor-pointer select-none flex-col items-center justify-center overflow-hidden bg-[#161424] ${
         disableAnimations ? '' : 'transition-opacity duration-[380ms] ease-out'
       } ${fadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
@@ -90,19 +105,25 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           <div className="pointer-events-none absolute inset-0 rounded-3xl bg-gradient-to-br from-[#8B7CF6]/35 to-[#34D399]/25 blur-xl" />
           <img
             src={LUMENMAP_ICON_URL}
-            alt="LumenMap Studio icon"
+            alt={`${trimmedTitle} icon`}
             className="relative h-24 w-24 rounded-3xl border border-white/10 object-cover shadow-2xl shadow-black/60 sm:h-28 sm:w-28"
           />
         </div>
 
         <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-          Lumen
-          <span className="bg-gradient-to-r from-[#8B7CF6] to-[#34D399] bg-clip-text text-transparent">
-            Map
-          </span>
+          {isDefaultBrand ? (
+            <>
+              Lumen
+              <span className="bg-gradient-to-r from-[#8B7CF6] to-[#34D399] bg-clip-text text-transparent">
+                Map
+              </span>
+            </>
+          ) : (
+            trimmedTitle
+          )}
         </h1>
         <p className="mt-1.5 text-xs font-medium tracking-[0.2em] text-[#9E99B8] uppercase">
-          Projection Mapping Studio
+          {customSubtitle.trim() || 'Projection Mapping Studio'}
         </p>
 
         {/* Minimal loading progress bar */}

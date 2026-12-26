@@ -11,3 +11,10 @@ public/assets/aistudio/
 android/app/src/main/assets/public/
 android/app/build/
 android/.gradle/
+electron/node_modules/
+release/
+android/local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx

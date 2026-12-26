@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Download,
   FolderOpen,
   History,
   Image as ImageIcon,
@@ -10,8 +9,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  ACCENT_THEME_COLORS,
-  AccentTheme,
   OutputAspectPreset,
   PinHandleSize,
   ProjectorOrientation,
@@ -24,6 +21,12 @@ import {
   loadLayoutSpacing,
   saveLayoutSpacing,
 } from '../utils/layoutSpacing';
+import { CustomizationSettingsSections } from './CustomizationSettingsSections';
+import {
+  useProjectorHeroEnabled,
+  useProjectorHeroRotateEnabled,
+  useProjectorHeroZoomEnabled,
+} from './ParticleProjectorEmptyState';
 
 interface GeneralSettingsViewProps {
   settings: StudioSettings;
@@ -32,11 +35,14 @@ interface GeneralSettingsViewProps {
   isTouchLayout: boolean;
   onToggleTouchLayout: () => void;
   onImportProjectJson: () => void;
-  onExportGodotZip: () => void;
   onRestoreAutoSave?: () => void;
   lastAutoSaveAt?: string | null;
   mediaStorageLabel?: string | null;
   onCleanupUnusedMedia?: () => void;
+  audioReactiveEnabled?: boolean;
+  onToggleAudioReactive?: () => void;
+  onReloadFromBackup?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const ToggleSwitch: React.FC<{
@@ -84,11 +90,14 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   isTouchLayout,
   onToggleTouchLayout,
   onImportProjectJson,
-  onExportGodotZip,
   onRestoreAutoSave,
   lastAutoSaveAt,
   mediaStorageLabel,
   onCleanupUnusedMedia,
+  audioReactiveEnabled = false,
+  onToggleAudioReactive,
+  onReloadFromBackup,
+  onNotify,
 }) => {
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
@@ -111,6 +120,10 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
     };
   }, []);
 
+  const [homeProjectorEnabled, setHomeProjectorEnabled] = useProjectorHeroEnabled('home');
+  const [editorProjectorEnabled, setEditorProjectorEnabled] = useProjectorHeroEnabled('editor');
+  const [heroRotateEnabled, setHeroRotateEnabled] = useProjectorHeroRotateEnabled();
+  const [heroZoomEnabled, setHeroZoomEnabled] = useProjectorHeroZoomEnabled();
   const rowClass = 'flex items-center justify-between gap-4 p-4';
   const cardClass = 'divide-y divide-white/[0.06] rounded-2xl border border-white/[0.08] bg-[#242136]';
 
@@ -833,6 +846,22 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 />
               </div>
 
+              {onToggleAudioReactive && (
+                <div className={rowClass}>
+                  <div>
+                    <div className="text-sm font-medium text-white">Audio Reactive</div>
+                    <p className="mt-0.5 text-xs text-[#9E99B8]">
+                      Quickly pause or resume sound reactivity across shapes, visuals, and videos.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={audioReactiveEnabled}
+                    onToggle={onToggleAudioReactive}
+                    label="Audio Reactive"
+                  />
+                </div>
+              )}
+
               <div className="p-4 space-y-2">
                 <div className="text-sm font-medium text-white">Audio Beat Smoothing</div>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -995,6 +1024,62 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
 
               <div className={rowClass}>
                 <div>
+                  <div className="text-sm font-medium text-white">3D Projector on Home Screen</div>
+                  <p className="mt-0.5 text-xs text-[#9E99B8]">
+                    Shows the interactive swipe-to-rotate particle projector on the Home Screen.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={homeProjectorEnabled}
+                  onToggle={() => setHomeProjectorEnabled(!homeProjectorEnabled)}
+                  label="3D Projector on Home Screen"
+                />
+              </div>
+
+              <div className={rowClass}>
+                <div>
+                  <div className="text-sm font-medium text-white">3D Projector in Editor</div>
+                  <p className="mt-0.5 text-xs text-[#9E99B8]">
+                    Shows the interactive particle hero on the empty canvas.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={editorProjectorEnabled}
+                  onToggle={() => setEditorProjectorEnabled(!editorProjectorEnabled)}
+                  label="3D Projector in Editor"
+                />
+              </div>
+
+              <div className={rowClass}>
+                <div>
+                  <div className="text-sm font-medium text-white">3D Projector Rotate</div>
+                  <p className="mt-0.5 text-xs text-[#9E99B8]">
+                    Allow swiping or dragging to rotate the 3D hero.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={heroRotateEnabled}
+                  onToggle={() => setHeroRotateEnabled(!heroRotateEnabled)}
+                  label="3D Projector Rotate"
+                />
+              </div>
+
+              <div className={rowClass}>
+                <div>
+                  <div className="text-sm font-medium text-white">3D Projector Zoom</div>
+                  <p className="mt-0.5 text-xs text-[#9E99B8]">
+                    Allow pinching, scrolling, or double-tapping to zoom the 3D hero.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={heroZoomEnabled}
+                  onToggle={() => setHeroZoomEnabled(!heroZoomEnabled)}
+                  label="3D Projector Zoom"
+                />
+              </div>
+
+              <div className={rowClass}>
+                <div>
                   <div className="text-sm font-medium text-white">Double-Tap Corner to Exit</div>
                   <p className="mt-0.5 text-xs text-[#9E99B8]">
                     Allows double-tapping corners to exit Fullscreen Blackout mode.
@@ -1007,33 +1092,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                   }
                   label="Double-Tap Corner to Exit"
                 />
-              </div>
-
-              <div className="p-4 space-y-2">
-                <div className="text-sm font-medium text-white">UI Accent Theme</div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {(Object.keys(ACCENT_THEME_COLORS) as AccentTheme[]).map((key) => {
-                    const item = ACCENT_THEME_COLORS[key];
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => onUpdateSettings({ accentTheme: key })}
-                        className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-[11px] font-medium ${
-                          (settings.accentTheme ?? 'purple') === key
-                            ? 'border-white/60 bg-[#161424] text-white'
-                            : 'border-white/10 bg-[#161424] text-[#9E99B8]'
-                        }`}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: item.primary }}
-                        />
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               <div className="p-4 flex items-center justify-between gap-3">
@@ -1129,6 +1187,20 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             )}
           </div>
 
+          <CustomizationSettingsSections
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
+            layoutSpacing={layoutSpacing}
+            onApplyLayoutSpacing={(next) => {
+              setLayoutSpacing(saveLayoutSpacing(next));
+            }}
+            onReloadFromBackup={() => {
+              setLayoutSpacing(loadLayoutSpacing());
+              onReloadFromBackup?.();
+            }}
+            onNotify={onNotify}
+          />
+
           {/* Project & Device */}
           <section className="space-y-2.5">
             <h2 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[#9E99B8]">
@@ -1151,27 +1223,17 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 <span className="text-xs text-[#9E99B8]">Switch</span>
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onBack();
-                    onImportProjectJson();
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-[#242136] px-3 py-3 text-xs font-medium text-white hover:border-white/25"
-                >
-                  <FolderOpen className="h-4 w-4 text-[#8B7CF6]" />
-                  Open JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={onExportGodotZip}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-[#242136] px-3 py-3 text-xs font-medium text-[#34D399] hover:border-[#34D399]/50"
-                >
-                  <Download className="h-4 w-4" />
-                  Export Godot .zip
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onBack();
+                  onImportProjectJson();
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-[#242136] px-3 py-3 text-xs font-medium text-white hover:border-white/25"
+              >
+                <FolderOpen className="h-4 w-4 text-[#8B7CF6]" />
+                Open Project JSON
+              </button>
             </div>
           </section>
 

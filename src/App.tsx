@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import JSZip from 'jszip';
-import { Columns2, Image as ImageIcon, Minimize2, Monitor, X } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Columns2, Image as ImageIcon, Minimize2, Monitor, Pause, SlidersHorizontal, X } from 'lucide-react';
 import {
   AudioReactiveSettings,
   BackgroundSettings,
+  CameraFacingMode,
   CornerPins,
   DEFAULT_COLOR_GRADE,
   DEFAULT_STUDIO_SETTINGS,
@@ -22,7 +22,9 @@ import {
   OutputViewMode,
   ProjectData,
   ProjectorSettings,
+  ParametricShapeKind,
   ScenePreset,
+  SceneVisualSlot,
   SecondaryDisplayOrientation,
   SecondaryProjectorPosition,
   ShapeType,
@@ -34,6 +36,8 @@ import {
   SyncedAudioFrame,
   TestPatternMode,
   TimelineCue,
+  TimelineOverrides,
+  TimelineSequence,
   Vec2,
   WirelessScanState,
   WsRelayStatus,
@@ -43,11 +47,15 @@ import { App as CapApp } from '@capacitor/app';
 import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar';
 import { SplashScreen as CapSplashScreen } from '@capacitor/splash-screen';
 import {
+  getNativeDisplays,
+  getPlatformKind,
   isCapacitorNativeApp,
+  isDesktopNativeApp,
   isEmbeddedPreviewFrame,
   isNativeDualScreenAvailable,
   isNativeWirelessScanAvailable,
   isValidWsUrl,
+  openNativeProjectorOnDisplay,
   openNativeWirelessDisplaySettings,
   sendNativeAudioFrame,
   sendNativeProjectorState,
@@ -58,6 +66,7 @@ import {
   subscribeNativeDisplayChanges,
   subscribeNativeProjectorState,
   subscribeNativeScanResults,
+  subscribeNativeScanState,
 } from './utils/nativeProjector';
 import {
   cacheIncomingMediaBlob,
@@ -78,23 +87,61 @@ import { AudioLevels, useAudioReactive } from './hooks/useAudioReactive';
 import { useMidi } from './hooks/useMidi';
 import { getRoomSnapshotKey, useProjectorSync } from './hooks/useProjectorSync';
 import { applyLayoutSpacingCssVars, loadLayoutSpacing } from './utils/layoutSpacing';
+import {
+  applyStudioThemeCssVars,
+  DEFAULT_MIDI_BINDINGS,
+  loadMidiBindings,
+  saveMidiBindings,
+} from './utils/studioCustomization';
 import { createInitialProject, createProjectFromTemplate, createShape, StarterTemplateMeta } from './data/defaultScene';
-import { GODOT_PROJECT_FILES } from './data/godotFiles';
+import {
+  buildQuickRigShapes,
+  cloneShapesWithFreshIds,
+  loadCustomQuickLayouts,
+  loadCustomSmartRecipes,
+  loadHiddenBuiltInRecipes,
+  loadHiddenBuiltInRigs,
+  loadPinnedSmartRecipes,
+  QUICK_RIG_LAYOUTS,
+  QuickLayoutEntry,
+  QuickRigId,
+  saveCustomQuickLayouts,
+  saveCustomSmartRecipes,
+  saveHiddenBuiltInRecipes,
+  saveHiddenBuiltInRigs,
+  savePinnedSmartRecipes,
+  SmartReactiveRecipe,
+} from './data/livePresets';
 import { TopBar } from './components/TopBar';
 import { ProjectionStage } from './components/ProjectionStage';
 import { AddShapeSheet } from './components/AddShapeSheet';
 import { InspectorPanel } from './components/InspectorPanel';
-import { GodotBlueprintView } from './components/GodotBlueprintView';
-import { ConnectProjectorModal, ConnectModalView } from './components/ConnectProjectorModal';
+import type { ConnectModalView } from './components/ConnectProjectorModal';
 import { HomeScreen, RecentProjectEntry } from './components/HomeScreen';
-import { SelectVisualModal } from './components/SelectVisualModal';
-import { SketchAnimationModal } from './components/SketchAnimationModal';
-import { GeneralSettingsView } from './components/GeneralSettingsView';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { SavedProjectsModal } from './components/SavedProjectsModal';
 import { SaveProjectModal } from './components/SaveProjectModal';
 import { ShowDeckModal } from './components/ShowDeckModal';
+import { RemoteControlView } from './components/RemoteControlView';
 import { SplashScreen } from './components/SplashScreen';
+import { SceneSnapshotEntry, SceneToolsDrawer } from './components/SceneToolsDrawer';
+import { buildParametricShapes, PARAMETRIC_SHAPE_CATALOG } from './utils/parametricShapes';
+
+const ConnectProjectorModal = lazy(() =>
+  import('./components/ConnectProjectorModal').then((m) => ({ default: m.ConnectProjectorModal })),
+);
+const SelectVisualModal = lazy(() =>
+  import('./components/SelectVisualModal').then((m) => ({ default: m.SelectVisualModal })),
+);
+const SketchAnimationModal = lazy(() =>
+  import('./components/SketchAnimationModal').then((m) => ({ default: m.SketchAnimationModal })),
+);
+const TransparentPngModal = lazy(() =>
+  import('./components/TransparentPngModal').then((m) => ({ default: m.TransparentPngModal })),
+);
+const GeneralSettingsView = lazy(() =>
+  import('./components/GeneralSettingsView').then((m) => ({ default: m.GeneralSettingsView })),
+);
 import { CanvasMappingOverlay } from './components/CanvasMappingOverlay';
 import {
   BoxBuilderOverlay,
@@ -113,6 +160,18 @@ import {
   clampFinite,
   isConvexQuad,
 } from './utils/stageProjection';
+import {
+  computeTimelineOverrides,
+  createDefaultTimelineSequence,
+  getTimelineTotalSec,
+} from './utils/timelineEngine';
+import {
+  applyTimelineOverridesToShape,
+  applyVisualSlotToShape,
+  createEmptyVisualSlot,
+  getActiveFullProjectorShape,
+  resolveSceneVisualSlots,
+} from './utils/visualSlots';
 
 const STORAGE_KEY = 'lumenmap_studio_project_v2';
 const RECENT_PROJECTS_KEY = 'lumenmap_recent_projects_v2';
@@ -121,6 +180,23 @@ const LIVE_SYNC_STORAGE_KEY = 'lumenmap_live_sync_state_v1';
 const IS_PROJECTOR_FEED_MODE =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('projector') === '1';
+const IS_REMOTE_CONTROL_MODE =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('remote') === '1';
+const RECEIVER_SCREEN_ID = (() => {
+  if (typeof window === 'undefined') return 'screen_default';
+  const param = new URLSearchParams(window.location.search).get('screenId');
+  if (param && param.trim()) return param.trim().slice(0, 48);
+  try {
+    const existing = sessionStorage.getItem('lumenmap_screen_id');
+    if (existing) return existing;
+    const gen = `scr_${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem('lumenmap_screen_id', gen);
+    return gen;
+  } catch {
+    return `scr_${Math.random().toString(36).slice(2, 8)}`;
+  }
+})();
 const MAX_HISTORY = 40;
 const MAX_RECENT = 24;
 
@@ -420,7 +496,7 @@ export default function App() {
       return 'editor';
     }
   });
-  const [showSplash, setShowSplash] = useState(!IS_PROJECTOR_FEED_MODE);
+  const [showSplash, setShowSplash] = useState(!IS_PROJECTOR_FEED_MODE && !IS_REMOTE_CONTROL_MODE);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [visualModalOpen, setVisualModalOpen] = useState(false);
   const [sketchModalOpen, setSketchModalOpen] = useState(false);
@@ -431,7 +507,6 @@ export default function App() {
   const [past, setPast] = useState<ProjectData[]>([]);
   const [future, setFuture] = useState<ProjectData[]>([]);
 
-  const [activeWorkspace, setActiveWorkspace] = useState<'studio' | 'godot'>('studio');
   const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
@@ -444,7 +519,6 @@ export default function App() {
   const [isPresenting, setIsPresenting] = useState(false);
   const blackoutReturnRef = useRef<{
     screen: 'home' | 'editor';
-    workspace: 'studio' | 'godot';
     outputViewMode: OutputViewMode;
   } | null>(null);
   const [editKeystonePins, setEditKeystonePins] = useState(false);
@@ -455,6 +529,46 @@ export default function App() {
   const [isTouchLayout, setIsTouchLayout] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [inspectorSizePct, setInspectorSizePct] = useState(78);
+  const [inspectorSheetHeightVh, setInspectorSheetHeightVh] = useState(75);
+  const [isDraggingInspectorSheet, setIsDraggingInspectorSheet] = useState(false);
+  const handleInspectorSheetResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setIsDraggingInspectorSheet(true);
+    const startY = e.clientY;
+    const startHeight = inspectorSheetHeightVh;
+    let latestVh = startHeight;
+    const onMove = (ev: PointerEvent) => {
+      const deltaY = startY - ev.clientY;
+      const vhDelta = (deltaY / Math.max(window.innerHeight, 400)) * 100;
+      const nextVh = startHeight + vhDelta;
+      latestVh = nextVh;
+      setInspectorSheetHeightVh(Math.round(Math.max(18, Math.min(92, nextVh))));
+    };
+    const onUp = () => {
+      setIsDraggingInspectorSheet(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (latestVh < 25) {
+        setInspectorSheetHeightVh(65);
+        setMobileInspectorOpen(false);
+      } else {
+        const stops = [40, 65, 88];
+        let best = Math.round(Math.max(28, Math.min(92, latestVh)));
+        for (const s of stops) {
+          if (Math.abs(latestVh - s) <= 6) {
+            best = s;
+            break;
+          }
+        }
+        setInspectorSheetHeightVh(best);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
   const [broadcastReceivers, setBroadcastReceivers] = useState<LiveReceiverInfo[]>([]);
   const [wsReceivers, setWsReceivers] = useState<LiveReceiverInfo[]>([]);
   const [wsStatus, setWsStatus] = useState<WsRelayStatus>('disconnected');
@@ -462,7 +576,7 @@ export default function App() {
   const [wsRoomId, setWsRoomId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const fromUrl = new URLSearchParams(window.location.search).get('room');
-      if (fromUrl && /^[a-zA-Z0-9_-]{4,32}$/.test(fromUrl)) return fromUrl;
+      if (fromUrl && /^[a-zA-Z0-9_-]{6,32}$/.test(fromUrl)) return fromUrl;
     }
     const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
     let id = '';
@@ -491,7 +605,27 @@ export default function App() {
     treble: 0,
     energy: 0,
     beat: false,
+    isActive: false,
+    spectrum: new Uint8Array(64),
+    waveform: new Uint8Array(64).fill(128),
   });
+  const applyRemoteAudioFrame = useCallback((frame: SyncedAudioFrame) => {
+    const specRaw = frame.spectrum;
+    const waveRaw = frame.waveform;
+    const prev = remoteAudioLevelsRef.current;
+    const nextSpec = Array.isArray(specRaw) ? Uint8Array.from(specRaw) : prev.spectrum;
+    const nextWave = Array.isArray(waveRaw) ? Uint8Array.from(waveRaw) : prev.waveform;
+    remoteAudioLevelsRef.current = {
+      bass: frame.bass,
+      mid: frame.mid,
+      treble: frame.treble,
+      energy: frame.energy,
+      beat: Boolean(frame.beat),
+      isActive: frame.isActive ?? frame.energy > 0.002,
+      spectrum: nextSpec,
+      waveform: nextWave,
+    };
+  }, []);
   const remoteVideoClocksRef = useRef<
     Record<string, { anchorTimeSec: number; anchorEpochMs: number; syncNonce?: number }>
   >({});
@@ -505,6 +639,7 @@ export default function App() {
   const [nativeDisplay, setNativeDisplay] = useState<NativeDisplayInfo | null>(null);
   const [lanAddresses, setLanAddresses] = useState<string[]>([]);
   const [serverPort, setServerPort] = useState<number>(3000);
+  const [networkLoopbackOnly, setNetworkLoopbackOnly] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
@@ -541,13 +676,109 @@ export default function App() {
   } | null>(null);
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const [exportingZip, setExportingZip] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; onUndo?: () => void } | null>(null);
+  const toastDurationRef = useRef<number>(2200);
   const [showMapChecker, setShowMapChecker] = useState(true);
+  const [bgKeyChecker, setBgKeyChecker] = useState(false);
   const [activeBuilder, setActiveBuilder] = useState<'none' | 'text' | 'outline' | 'cube' | 'box'>('none');
+  const [pngRemoverState, setPngRemoverState] = useState<{
+    mode: 'create' | 'edit';
+    shapeId?: string;
+    initialImageUrl?: string;
+    initialFileName?: string;
+  } | null>(null);
   const [reactiveOpen, setReactiveOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [sceneToolsOpen, setSceneToolsOpen] = useState(false);
+  const [compareSnapshotId, setCompareSnapshotId] = useState<string | null>(null);
+  const [sceneSnapshots, setSceneSnapshots] = useState<SceneSnapshotEntry[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('lumenmap_scene_snapshots');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const saveSnapshotsToStorage = useCallback((next: SceneSnapshotEntry[]) => {
+    setSceneSnapshots(next);
+    try {
+      window.localStorage.setItem('lumenmap_scene_snapshots', JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
   const [backgroundDrawerOpen, setBackgroundDrawerOpen] = useState(false);
+  const [bottomDockHidden, setBottomDockHidden] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lumenmap_bottom_dock_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleBottomDockHidden = useCallback(() => {
+    setBottomDockHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('lumenmap_bottom_dock_hidden', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [beatSyncInterval, setBeatSyncInterval] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('lumenmap_beat_sync_interval');
+      if (raw === null) return 1;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [queuedSceneId, setQueuedSceneId] = useState<string | null>(null);
+  const [customQuickLayouts, setCustomQuickLayouts] = useState<QuickLayoutEntry[]>(() =>
+    loadCustomQuickLayouts(),
+  );
+  const [hiddenBuiltInRigs, setHiddenBuiltInRigs] = useState<string[]>(() =>
+    loadHiddenBuiltInRigs(),
+  );
+  const handleSaveCustomQuickLayouts = useCallback((next: QuickLayoutEntry[]) => {
+    setCustomQuickLayouts(next);
+    saveCustomQuickLayouts(next);
+  }, []);
+  const handleSaveHiddenBuiltInRigs = useCallback((next: string[]) => {
+    setHiddenBuiltInRigs(next);
+    saveHiddenBuiltInRigs(next);
+  }, []);
+  const [customSmartRecipes, setCustomSmartRecipes] = useState<SmartReactiveRecipe[]>(() =>
+    loadCustomSmartRecipes(),
+  );
+  const [hiddenBuiltInRecipes, setHiddenBuiltInRecipes] = useState<string[]>(() =>
+    loadHiddenBuiltInRecipes(),
+  );
+  const [pinnedSmartRecipes, setPinnedSmartRecipes] = useState<string[]>(() =>
+    loadPinnedSmartRecipes(),
+  );
+  const handleSaveCustomSmartRecipes = useCallback((next: SmartReactiveRecipe[]) => {
+    setCustomSmartRecipes(next);
+    saveCustomSmartRecipes(next);
+  }, []);
+  const handleSaveHiddenBuiltInRecipes = useCallback((next: string[]) => {
+    setHiddenBuiltInRecipes(next);
+    saveHiddenBuiltInRecipes(next);
+  }, []);
+  const handleSavePinnedSmartRecipes = useCallback((next: string[]) => {
+    setPinnedSmartRecipes(next);
+    savePinnedSmartRecipes(next);
+  }, []);
+  const beatTimerRef = useRef<number>(0);
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(beatTimerRef.current);
+    };
+  }, []);
   const [playPreviewLayout, setPlayPreviewLayout] = useState<'stage' | 'visual' | 'split'>('stage');
   const [playDockHeightVh, setPlayDockHeightVh] = useState(34);
   const [editorViewZoom, setEditorViewZoom] = useState<EditorViewZoom>(DEFAULT_VIEW_ZOOM);
@@ -561,16 +792,32 @@ export default function App() {
     { id: 'lfo_4', name: 'LFO 4', enabled: false, wave: 'saw', syncBpm: false, rateHz: 0.8, depth: 40, target: 'motion' },
   ]);
   const [timelineCues, setTimelineCues] = useState<TimelineCue[]>([]);
+  const [timelineSequence, setTimelineSequence] = useState<TimelineSequence>(() =>
+    createDefaultTimelineSequence(120),
+  );
+  const [timelinePlaying, setTimelinePlaying] = useState(false);
+  const [timelinePlayhead, setTimelinePlayhead] = useState(0);
+  const [timelineAudioUrl, setTimelineAudioUrl] = useState<string | null>(null);
+  const timelineAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const timelineFadeBlackRef = useRef<number>(0);
+  const renderedFullProjectorForSyncRef = useRef<MappedShape | null>(null);
+  const [activeVisualSlotId, setActiveVisualSlotId] = useState<string | null>(null);
   const lastCornerTapRef = useRef<number>(0);
 
   // Mapping Background Camera state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraFacingMode, setCameraFacingMode] = useState<CameraFacingMode>('environment');
 
   // Live Video Input stream (played inside mapped shapes!)
   const [liveVideoStream, setLiveVideoStream] = useState<MediaStream | null>(null);
+  const liveVideoStreamRef = useRef<MediaStream | null>(null);
+  useEffect(() => {
+    liveVideoStreamRef.current = liveVideoStream;
+  }, [liveVideoStream]);
 
   // Audio-Reactive Beat Sync
   const audio = useAudioReactive();
@@ -590,7 +837,17 @@ export default function App() {
     crossfadeMs: 500,
     masterBlackout: false,
     globalSpeed: 1.0,
+    strobeActive: false,
+    strobeSpeedMult: 2,
+    whiteoutActive: false,
+    showLocked: false,
+    countdownTargetAt: null,
+    projectorRoutes: {},
+    stageHealthVisible: false,
+    cueNotes: {},
   });
+  const [stageFps, setStageFps] = useState(60);
+  const remoteActionHandlerRef = useRef<(msg: Record<string, unknown>) => void>(() => {});
   const [sceneFadeOpacity, setSceneFadeOpacity] = useState(0);
   const fadeTimerRef = useRef<number>(0);
 
@@ -615,12 +872,10 @@ export default function App() {
       return [];
     }
   });
-  const [midiBindings, setMidiBindings] = useState<MidiBinding[]>([
-    { id: 'mb_blackout', label: 'Master Blackout', action: 'blackout', key: 'b', midiNote: 60 },
-    { id: 'mb_next', label: 'Next Scene', action: 'next_scene', key: 'n', midiNote: 62 },
-    { id: 'mb_prev', label: 'Previous Scene', action: 'prev_scene', key: 'p', midiNote: 64 },
-    { id: 'mb_play', label: 'Toggle Play / Fit', action: 'toggle_play', key: ' ', midiNote: 65 },
-  ]);
+  const [midiBindings, setMidiBindings] = useState<MidiBinding[]>(() => loadMidiBindings());
+  useEffect(() => {
+    saveMidiBindings(midiBindings);
+  }, [midiBindings]);
   const [tapBpm, setTapBpm] = useState<number | null>(null);
   const tapTimesRef = useRef<number[]>([]);
   const snapshotFnRef = useRef<(() => void) | null>(null);
@@ -628,11 +883,25 @@ export default function App() {
   const fileLoadInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number>(0);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string, opts?: { onUndo?: () => void }) => {
+    setToast({ message: msg, onUndo: opts?.onUndo });
     window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), toastDurationRef.current);
   }, []);
+
+  const handleChangeBeatSyncInterval = useCallback((beats: number) => {
+    setBeatSyncInterval(beats);
+    try {
+      window.localStorage.setItem('lumenmap_beat_sync_interval', String(beats));
+    } catch {
+      // Ignore storage errors
+    }
+    if (beats === 0) {
+      window.clearTimeout(beatTimerRef.current);
+      setQueuedSceneId(null);
+    }
+    showToast(beats === 0 ? 'Beat sync off' : `Sync ${beats === 0.5 ? '½' : beats} beat`);
+  }, [showToast]);
 
   useEffect(() => {
     const el = stageBoxRef.current;
@@ -644,7 +913,7 @@ export default function App() {
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [currentScreen, activeWorkspace]);
+  }, [currentScreen]);
 
   const settings: StudioSettings = {
     ...DEFAULT_STUDIO_SETTINGS,
@@ -704,10 +973,29 @@ export default function App() {
   const mappingStyle: MappingStyle = project.mappingStyle ?? 'corner_pin';
   const recentVisuals: EffectPreset[] = project.recentVisuals ?? [];
 
-  // Sync UI Accent Theme to root <html> attribute
+  toastDurationRef.current = settings.toastDurationMs ?? 2200;
+
+  // Sync UI Accent Theme, Custom Palette, Font, Scale & Layout flags to <html>
   useEffect(() => {
-    document.documentElement.dataset.accent = settings.accentTheme ?? 'purple';
-  }, [settings.accentTheme]);
+    applyStudioThemeCssVars({
+      ...DEFAULT_STUDIO_SETTINGS,
+      accentTheme: settings.accentTheme,
+      customTheme: settings.customTheme,
+      uiFont: settings.uiFont,
+      uiScale: settings.uiScale,
+      stageXlDensity: settings.stageXlDensity,
+      leftHandedMode: settings.leftHandedMode,
+      oneHandedMode: settings.oneHandedMode,
+    });
+  }, [
+    settings.accentTheme,
+    settings.customTheme,
+    settings.uiFont,
+    settings.uiScale,
+    settings.stageXlDensity,
+    settings.leftHandedMode,
+    settings.oneHandedMode,
+  ]);
 
   // Apply persisted customizable layout spacing CSS variables on mount
   useEffect(() => {
@@ -735,7 +1023,7 @@ export default function App() {
       } catch {
         if (!quotaWarnedRef.current) {
           quotaWarnedRef.current = true;
-          showToast('Project media too large for browser cache — export JSON to save');
+          showToast('Media too large — export JSON');
         }
       }
     },
@@ -896,6 +1184,7 @@ export default function App() {
     if (!Capacitor.isNativePlatform()) return;
     void StatusBar.setStyle({ style: StatusBarStyle.Dark }).catch(() => {});
     void StatusBar.setBackgroundColor({ color: '#161424' }).catch(() => {});
+    void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
     void CapSplashScreen.hide({ fadeOutDuration: 250 }).catch(() => {});
   }, []);
 
@@ -943,23 +1232,31 @@ export default function App() {
     }
   }, []);
 
-  // Subscribe to native Android Capacitor DisplayManager / Presentation hardware events
+  // Subscribe to native Android Capacitor & Windows Electron display hotplug events
   useEffect(() => {
+    const initialDisplays = getNativeDisplays();
+    if (initialDisplays && initialDisplays.length > 0) {
+      setDetectedScreens(initialDisplays);
+    }
     return subscribeNativeDisplayChanges((info) => {
       setNativeDisplay(info);
+      if (Array.isArray(info.displays) && info.displays.length > 0) {
+        setDetectedScreens(info.displays);
+      }
     });
   }, []);
 
-  // Fetch local LAN IP addresses from the Express server so smart projectors on Wi-Fi can scan the real address
+  // Fetch local LAN IP addresses from the Express / Electron server so smart projectors on Wi-Fi can scan the real address
   useEffect(() => {
     if (IS_PROJECTOR_FEED_MODE) return;
     let cancelled = false;
     fetch('/api/network-info')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { port?: number; lanAddresses?: string[] } | null) => {
+      .then((data: { port?: number; lanAddresses?: string[]; loopbackOnly?: boolean } | null) => {
         if (cancelled || !data) return;
         if (typeof data.port === 'number') setServerPort(data.port);
         if (Array.isArray(data.lanAddresses)) setLanAddresses(data.lanAddresses);
+        setNetworkLoopbackOnly(Boolean(data.loopbackOnly));
       })
       .catch(() => {
         // Standalone static / Capacitor APK builds have no local Express server
@@ -985,8 +1282,11 @@ export default function App() {
     setRecentProjects((prev) => [entry, ...prev.filter((p) => p.id !== id)].slice(0, MAX_RECENT));
   }, []);
 
+  const isDesktopApp = isDesktopNativeApp();
+  const platformKind = getPlatformKind();
   const nativeDualScreenAvailable = isNativeDualScreenAvailable();
-  const screenDetectionSupported = typeof window !== 'undefined' && 'getScreenDetails' in window;
+  const screenDetectionSupported =
+    nativeDualScreenAvailable || (typeof window !== 'undefined' && 'getScreenDetails' in window);
   const wiredConnected = broadcastReceivers.length > 0 || Boolean(nativeDisplay?.connected);
   const wirelessConnected = wsReceivers.length > 0 || presentationActive;
   const projectorConnected = wiredConnected || wirelessConnected;
@@ -1038,7 +1338,7 @@ export default function App() {
         relayFeed.searchParams.set('server', wsServerUrl);
         return relayFeed.toString();
       }
-      if (isCapacitorNativeApp()) return '';
+      if (isCapacitorNativeApp() || isDesktopNativeApp() || networkLoopbackOnly) return '';
       const u = new URL(window.location.href);
       u.search = '';
       u.hash = '';
@@ -1050,17 +1350,66 @@ export default function App() {
     }
   })();
 
+  const remoteControlUrl = (() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      if (isValidWsUrl(wsServerUrl)) {
+        const wsParsed = new URL(wsServerUrl);
+        const isLocal = wsParsed.hostname === 'localhost' || wsParsed.hostname === '127.0.0.1';
+        const host = isLocal && lanAddresses[0]
+          ? `${lanAddresses[0]}:${wsParsed.port || serverPort || '3000'}`
+          : wsParsed.host;
+        const httpProto = wsParsed.protocol === 'wss:' ? 'https:' : 'http:';
+        const remote = new URL(`${httpProto}//${host}/`);
+        remote.searchParams.set('remote', '1');
+        remote.searchParams.set('room', wsRoomId);
+        if (!isLocal) remote.searchParams.set('server', wsServerUrl);
+        return remote.toString();
+      }
+      if (isCapacitorNativeApp() || isDesktopNativeApp() || networkLoopbackOnly) return '';
+      const u = new URL(window.location.href);
+      u.search = '';
+      u.hash = '';
+      if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && lanAddresses[0]) {
+        u.hostname = lanAddresses[0];
+        if (serverPort) u.port = String(serverPort);
+      }
+      u.searchParams.set('remote', '1');
+      u.searchParams.set('room', wsRoomId);
+      return u.toString();
+    } catch {
+      return '';
+    }
+  })();
+
   const projectorWindowRef = useRef<Window | null>(null);
 
   const handleDetectScreens = useCallback(async () => {
+    setScreenDetailsError(null);
+    const nativeList = getNativeDisplays();
+    if (nativeList !== null) {
+      setDetectedScreens(nativeList);
+      if (nativeList.length === 0) {
+        setScreenDetailsError('No displays reported by the operating system. Check cable connections and try again.');
+        showToast('No displays found');
+        return;
+      }
+      const extCount = nativeList.filter((s) => !s.isPrimary).length;
+      showToast(
+        extCount > 0
+          ? `${extCount} external display${extCount === 1 ? '' : 's'} found`
+          : `${nativeList.length} display found`,
+      );
+      return;
+    }
+
     if (typeof window === 'undefined' || !('getScreenDetails' in window)) {
       setScreenDetailsError(
         'This browser does not expose multi-screen detection. Open the projector window manually and drag it onto your HDMI display.',
       );
-      showToast('Multi-screen detection is not supported in this browser');
+      showToast('Multi-screen unsupported');
       return;
     }
-    setScreenDetailsError(null);
     try {
       const details = await (window as unknown as {
         getScreenDetails: () => Promise<{
@@ -1079,16 +1428,52 @@ export default function App() {
       }));
       setDetectedScreens(mapped);
       const extCount = mapped.filter((s) => !s.isPrimary).length;
-      showToast(extCount > 0 ? `Detected ${extCount} extended display${extCount === 1 ? '' : 's'}` : 'Only 1 display detected — set OS to Extend mode');
+      showToast(extCount > 0 ? `${extCount} external display${extCount === 1 ? '' : 's'} found` : '1 display found');
     } catch {
       setScreenDetailsError(
         'Screen placement permission was denied. Click the lock/settings icon in your browser address bar → Allow "Window management" / "Multi-screen", then tap Detect Displays again.',
       );
-      showToast('Screen detection permission was denied');
+      showToast('Permission denied');
     }
   }, [showToast]);
 
   const handleLaunchProjectorWindow = useCallback(async (chosenScreen?: DetectedScreenInfo) => {
+    if (chosenScreen?.isNative && typeof chosenScreen.displayId === 'number') {
+      const ok = openNativeProjectorOnDisplay(chosenScreen.displayId);
+      if (ok) {
+        setScreenDetailsError(null);
+        showToast(`Projecting to ${chosenScreen.label}`);
+      } else {
+        setScreenDetailsError(
+          `Could not open projector output on ${chosenScreen.label}. Make sure the display is still connected and set to Extend mode.`,
+        );
+        showToast('Display unavailable');
+      }
+      return;
+    }
+
+    if (nativeDualScreenAvailable && !chosenScreen) {
+      const nativeList = getNativeDisplays();
+      if (nativeList && nativeList.length > 0) {
+        setDetectedScreens(nativeList);
+        const external = nativeList.find((s) => !s.isPrimary);
+        if (external && typeof external.displayId === 'number') {
+          const ok = openNativeProjectorOnDisplay(external.displayId);
+          if (ok) {
+            setScreenDetailsError(null);
+            showToast(`Projecting to ${external.label}`);
+          } else {
+            setScreenDetailsError(`Could not open projector output on ${external.label}.`);
+            showToast('Display unavailable');
+          }
+          return;
+        }
+        setScreenDetailsError('No external display detected. Connect an HDMI/USB-C projector and set display mode to Extend.');
+        showToast('No external display');
+        return;
+      }
+    }
+
     let targetScreen: { left?: number; top?: number; width?: number; height?: number } | null = chosenScreen ?? null;
     if (!targetScreen && typeof window !== 'undefined' && 'getScreenDetails' in window) {
       try {
@@ -1114,20 +1499,42 @@ export default function App() {
       }
     }
 
+    const fallbackLocalFeed =
+      !isCapacitorNativeApp() && !isDesktopNativeApp()
+        ? (() => {
+            try {
+              const u = new URL(window.location.href);
+              u.search = '';
+              u.hash = '';
+              u.searchParams.set('projector', '1');
+              u.searchParams.set('room', wsRoomId);
+              return u.toString();
+            } catch {
+              return '';
+            }
+          })()
+        : '';
+    const launchUrl = projectorFeedUrl || fallbackLocalFeed;
+    if (!launchUrl) {
+      setScreenDetailsError('No external display bridge or shareable projector URL available yet.');
+      showToast('No display available');
+      return;
+    }
+
     const features = targetScreen && typeof targetScreen.left === 'number'
       ? `left=${targetScreen.left},top=${targetScreen.top},width=${targetScreen.width},height=${targetScreen.height},menubar=no,toolbar=no,location=no,status=no`
       : `width=${window.screen.availWidth || 1920},height=${window.screen.availHeight || 1080},menubar=no,toolbar=no,location=no,status=no`;
 
-    const w = window.open(projectorFeedUrl, 'LumenMapProjectorOutput', features);
+    const w = window.open(launchUrl, 'LumenMapProjectorOutput', features);
     if (w) {
       projectorWindowRef.current = w;
       w.focus?.();
       // Do NOT mark connected here — status turns green only after the receiver window sends a live heartbeat!
-      showToast('Projector window opened — waiting for live receiver handshake');
+      showToast('Projector opened');
     } else {
-      showToast('Popup blocked — please allow popups to open the projector window');
+      showToast('Popup blocked');
     }
-  }, [projectorFeedUrl, showToast]);
+  }, [nativeDualScreenAvailable, projectorFeedUrl, showToast, wsRoomId]);
 
   const handleCancelWirelessScan = useCallback(() => {
     if (scanAbortRef.current) {
@@ -1164,38 +1571,51 @@ export default function App() {
 
     const nativeStarted = startNativeWirelessScan();
     const isApk = isCapacitorNativeApp();
+    const isDesk = isDesktopNativeApp();
 
-    if (isApk && !nativeStarted) {
+    if ((isApk || isDesk) && !nativeStarted) {
       setWirelessScan({
         status: 'unavailable',
         devices: [],
         localNetworkReachable: false,
         scannedAt: Date.now(),
-        message:
-          'Local discovery bridge is unavailable in this mobile WebView/APK. Use OS Screen Cast, USB-C HDMI, or Room Code relay below.',
+        message: isDesk
+          ? 'Desktop discovery bridge is unavailable. Use Windows Cast (Win + K), HDMI, or Room Code relay below.'
+          : 'Local discovery bridge is unavailable in this mobile WebView/APK. Use OS Screen Cast, USB-C HDMI, or Room Code relay below.',
       });
       return;
     }
 
-    if (isApk && nativeStarted) {
+    const startSafetyWatchdog = () => {
+      if (nativeScanTimerRef.current !== null) window.clearTimeout(nativeScanTimerRef.current);
+      nativeScanTimerRef.current = window.setTimeout(() => {
+        nativeScanTimerRef.current = null;
+        stopNativeWirelessScan();
+        setWirelessScan((prev) => {
+          if (prev.status !== 'scanning') return prev;
+          return {
+            ...prev,
+            status: 'done',
+            scannedAt: Date.now(),
+            message:
+              prev.devices.length > 0
+                ? `Found ${prev.devices.length} nearby device${prev.devices.length === 1 ? '' : 's'}.`
+                : 'No wireless displays responded before the scan timeout. Check Wi-Fi and firewall rules, or use OS Cast / HDMI.',
+          };
+        });
+      }, 12000);
+    };
+
+    if ((isApk || isDesk) && nativeStarted) {
       setWirelessScan({
         status: 'scanning',
         devices: [],
         localNetworkReachable: true,
-        message: 'Scanning Android wireless displays and local mDNS devices…',
+        message: isDesk
+          ? 'Scanning local Wi-Fi (SSDP/DIAL & mDNS)…'
+          : 'Scanning Android wireless displays and local mDNS devices…',
       });
-      nativeScanTimerRef.current = window.setTimeout(() => {
-        nativeScanTimerRef.current = null;
-        setWirelessScan((prev) => ({
-          ...prev,
-          status: 'done',
-          scannedAt: Date.now(),
-          message:
-            prev.devices.length > 0
-              ? `Found ${prev.devices.length} real nearby device${prev.devices.length === 1 ? '' : 's'}.`
-              : 'No nearby wireless displays responded. Try OS Screen Cast, HDMI, or enter a Relay URL below.',
-        }));
-      }, 3200);
+      startSafetyWatchdog();
       return;
     }
 
@@ -1237,13 +1657,13 @@ export default function App() {
         serverMessage = data.message || '';
       } else {
         serverMessage = nativeStarted
-          ? 'Scanning via Android wireless discovery.'
+          ? 'Scanning via native wireless discovery.'
           : 'Local discovery server is unavailable in this environment. Use OS Screen Cast, HDMI, or Room Code relay.';
       }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       serverMessage = nativeStarted
-        ? 'Scanning via Android wireless discovery.'
+        ? 'Scanning via native wireless discovery.'
         : 'Could not reach local discovery server. Use OS Screen Cast, HDMI, or enter a Relay URL below.';
     } finally {
       window.clearTimeout(hardTimeoutId);
@@ -1258,21 +1678,10 @@ export default function App() {
           status: 'scanning',
           devices: list,
           localNetworkReachable: true,
-          message: 'Scanning Android wireless displays and local mDNS devices…',
+          message: 'Scanning nearby wireless displays and local mDNS devices…',
         };
       });
-      nativeScanTimerRef.current = window.setTimeout(() => {
-        nativeScanTimerRef.current = null;
-        setWirelessScan((prev) => ({
-          ...prev,
-          status: 'done',
-          scannedAt: Date.now(),
-          message:
-            prev.devices.length > 0
-              ? `Found ${prev.devices.length} real nearby device${prev.devices.length === 1 ? '' : 's'}.`
-              : 'No nearby wireless displays responded.',
-        }));
-      }, 3200);
+      startSafetyWatchdog();
       return;
     }
 
@@ -1285,16 +1694,15 @@ export default function App() {
       message:
         serverMessage ||
         (list.length > 0
-          ? `Found ${list.length} real nearby device${list.length === 1 ? '' : 's'}.`
+          ? `Found ${list.length} nearby device${list.length === 1 ? '' : 's'}.`
           : 'No nearby wireless displays responded.'),
     });
   }, [handleCancelWirelessScan]);
 
   useEffect(() => {
-    const unsub = subscribeNativeScanResults((devices) => {
+    const unsubResults = subscribeNativeScanResults((devices) => {
       setWirelessScan((prev) => {
         const map = new Map<string, DiscoveredWirelessDevice>();
-        prev.devices.forEach((d) => map.set(`${d.source}_${d.address ?? d.id}`, d));
         devices.forEach((d) => map.set(`${d.source}_${d.address ?? d.id}`, d));
         const merged = Array.from(map.values());
         return {
@@ -1303,13 +1711,29 @@ export default function App() {
           localNetworkReachable: true,
           message:
             merged.length > 0
-              ? `Found ${merged.length} real nearby device${merged.length === 1 ? '' : 's'}.`
+              ? `Found ${merged.length} nearby device${merged.length === 1 ? '' : 's'}.`
               : prev.message,
         };
       });
     });
+
+    const unsubState = subscribeNativeScanState((state) => {
+      if (state.status !== 'scanning' && nativeScanTimerRef.current !== null) {
+        window.clearTimeout(nativeScanTimerRef.current);
+        nativeScanTimerRef.current = null;
+      }
+      setWirelessScan((prev) => ({
+        ...prev,
+        status: state.status,
+        scannedAt: state.status === 'scanning' ? prev.scannedAt : Date.now(),
+        localNetworkReachable: state.localNetworkReachable ?? prev.localNetworkReachable,
+        message: state.message ?? prev.message,
+      }));
+    });
+
     return () => {
-      unsub();
+      unsubResults();
+      unsubState();
       if (scanAbortRef.current) scanAbortRef.current.abort();
       if (nativeScanTimerRef.current !== null) window.clearTimeout(nativeScanTimerRef.current);
       stopNativeWirelessScan();
@@ -1386,7 +1810,10 @@ export default function App() {
     if (window.LumenMapAndroidBridge?.dismissProjector) {
       try { window.LumenMapAndroidBridge.dismissProjector(); } catch { /* ignore */ }
     }
-    showToast('Disconnected live projector outputs');
+    if (window.LumenMapDesktopBridge?.dismissProjector) {
+      try { window.LumenMapDesktopBridge.dismissProjector(); } catch { /* ignore */ }
+    }
+    showToast('Disconnected');
   }, [showToast]);
 
   const handleRegenerateRoomId = useCallback(() => {
@@ -1405,9 +1832,9 @@ export default function App() {
       setWsError('Enter a valid ws:// or wss:// WebSocket URL.');
       return;
     }
-    if (!/^[a-zA-Z0-9_-]{4,32}$/.test(roomId)) {
+    if (!/^[a-zA-Z0-9_-]{6,32}$/.test(roomId)) {
       setWsStatus('error');
-      setWsError('Room code must be 4–32 letters, numbers, dashes, or underscores.');
+      setWsError('Room code must be 6–32 letters, numbers, dashes, or underscores.');
       return;
     }
 
@@ -1438,7 +1865,7 @@ export default function App() {
         if (!resolved || ws.readyState !== WebSocket.OPEN) return;
         const MAX_WIRELESS_MEDIA_BYTES = 28 * 1024 * 1024;
         if (resolved.blob.size > MAX_WIRELESS_MEDIA_BYTES) {
-          showToast('Clip >28 MB is too large for Wi-Fi relay — use USB-C HDMI for full speed');
+          showToast('Clip too large for Wi-Fi');
           return;
         }
         const buf = new Uint8Array(await resolved.blob.arrayBuffer());
@@ -1510,7 +1937,13 @@ export default function App() {
         }
         if (IS_PROJECTOR_FEED_MODE) {
           try {
-            ws.send(JSON.stringify({ type: 'PROJECTOR_HELLO', name: document.title || 'Projector Display' }));
+            ws.send(
+              JSON.stringify({
+                type: 'PROJECTOR_HELLO',
+                name: document.title || 'Projector Display',
+                screenId: RECEIVER_SCREEN_ID,
+              }),
+            );
             ws.send(JSON.stringify({ type: 'REQUEST_SYNC' }));
           } catch {
             // ignore
@@ -1521,7 +1954,8 @@ export default function App() {
       ws.onmessage = async (ev) => {
         let msg: {
           type?: string;
-          receivers?: Array<{ id: string; name: string; connectedAt: string }>;
+          action?: string;
+          receivers?: Array<{ id: string; name: string; screenId?: string; connectedAt: string }>;
           payload?: LiveProjectorSyncPacket;
           frame?: SyncedAudioFrame;
           clocks?: Record<string, { anchorTimeSec: number; anchorEpochMs: number; syncNonce?: number }>;
@@ -1530,6 +1964,7 @@ export default function App() {
           chunkIndex?: number;
           totalChunks?: number;
           data?: string;
+          [key: string]: unknown;
         };
         try {
           msg = JSON.parse(String(ev.data)) as typeof msg;
@@ -1542,10 +1977,13 @@ export default function App() {
             msg.receivers.map((r) => ({
               id: r.id,
               name: r.name,
+              screenId: r.screenId,
               connectedAt: r.connectedAt,
               transport: 'websocket',
             })),
           );
+        } else if (msg.type === 'REMOTE_ACTION' && !IS_PROJECTOR_FEED_MODE && !IS_REMOTE_CONTROL_MODE) {
+          remoteActionHandlerRef.current(msg);
         } else if (msg.type === 'SYNC_REQUESTED' && !IS_PROJECTOR_FEED_MODE && syncPacketRef.current) {
           try {
             const syncProj = convertBlobUrlsToIdbRefsForSync(syncPacketRef.current.project);
@@ -1561,7 +1999,7 @@ export default function App() {
         } else if (msg.type === 'MEDIA_REQUEST' && !IS_PROJECTOR_FEED_MODE && typeof msg.mediaRef === 'string') {
           void sendMediaChunks(ws, msg.mediaRef);
         } else if (msg.type === 'AUDIO_FRAME' && IS_PROJECTOR_FEED_MODE && msg.frame) {
-          remoteAudioLevelsRef.current = msg.frame;
+          applyRemoteAudioFrame(msg.frame);
         } else if (msg.type === 'VIDEO_SYNC_CLOCK' && IS_PROJECTOR_FEED_MODE && msg.clocks) {
           remoteVideoClocksRef.current = { ...remoteVideoClocksRef.current, ...msg.clocks };
         } else if (
@@ -1652,7 +2090,7 @@ export default function App() {
           wsManualCloseRef.current = true;
           clearWsReconnectTimers();
           setRemoteDisconnected(true);
-          showToast('Disconnected by studio controller');
+          showToast('Disconnected');
         }
       };
 
@@ -1803,7 +2241,7 @@ export default function App() {
         }
       });
       const unsubscribeNativeAudio = subscribeNativeAudioFrames((frame) => {
-        remoteAudioLevelsRef.current = frame;
+        applyRemoteAudioFrame(frame);
       });
 
       const presNav = navigator as unknown as {
@@ -1829,7 +2267,7 @@ export default function App() {
                     clocks?: Record<string, { anchorTimeSec: number; anchorEpochMs: number; syncNonce?: number }>;
                   };
                   if (parsed.type === 'STATE_UPDATE' && parsed.payload) applyPacket(parsed.payload);
-                  else if (parsed.type === 'AUDIO_FRAME' && parsed.frame) remoteAudioLevelsRef.current = parsed.frame;
+                  else if (parsed.type === 'AUDIO_FRAME' && parsed.frame) applyRemoteAudioFrame(parsed.frame);
                   else if (parsed.type === 'VIDEO_SYNC_CLOCK' && parsed.clocks) {
                     remoteVideoClocksRef.current = { ...remoteVideoClocksRef.current, ...parsed.clocks };
                   }
@@ -1862,7 +2300,11 @@ export default function App() {
     };
 
     ch.onmessage = (ev) => {
-      const msg = ev.data as { type?: string; id?: string; name?: string };
+      const msg = ev.data as { type?: string; id?: string; name?: string; [key: string]: unknown };
+      if (msg?.type === 'REMOTE_ACTION' && !IS_PROJECTOR_FEED_MODE && !IS_REMOTE_CONTROL_MODE) {
+        remoteActionHandlerRef.current(msg);
+        return;
+      }
       const id = typeof msg?.id === 'string' && msg.id.length > 0 ? msg.id : null;
       if ((msg?.type === 'PROJECTOR_HELLO' || msg?.type === 'REQUEST_SYNC' || msg?.type === 'PROJECTOR_PONG') && id) {
         const existing = activeMap.get(id);
@@ -1870,6 +2312,7 @@ export default function App() {
           lastSeen: Date.now(),
           info: existing?.info ?? {
             id,
+            screenId: id,
             name: typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim().slice(0, 64) : 'Projector Window',
             transport: 'broadcast',
             connectedAt: new Date().toISOString(),
@@ -1915,7 +2358,7 @@ export default function App() {
   const lastSyncedMediaSigRef = useRef<string>('');
 
   useEffect(() => {
-    if (IS_PROJECTOR_FEED_MODE) return;
+    if (IS_PROJECTOR_FEED_MODE || IS_REMOTE_CONTROL_MODE) return;
     const rawPkt: LiveProjectorSyncPacket = {
       project,
       playlistSettings,
@@ -1927,13 +2370,21 @@ export default function App() {
 
     const dispatchSync = () => {
       const curPkt = syncPacketRef.current ?? rawPkt;
-      const syncProj = convertBlobUrlsToIdbRefsForSync(curPkt.project);
+      const syncProjBase = convertBlobUrlsToIdbRefsForSync(curPkt.project);
+      const syncProj =
+        renderedFullProjectorForSyncRef.current
+          ? {
+              ...syncProjBase,
+              shapes: [renderedFullProjectorForSyncRef.current, ...syncProjBase.shapes],
+            }
+          : syncProjBase;
       const mediaSig = computeProjectMediaSignature(syncProj);
       const includeHeavy = mediaSig !== lastSyncedMediaSigRef.current;
       if (includeHeavy) lastSyncedMediaSigRef.current = mediaSig;
 
       const lightPkt: LiveProjectorSyncPacket = {
         ...curPkt,
+        sceneFadeOpacity: Math.max(curPkt.sceneFadeOpacity, timelineFadeBlackRef.current),
         project: stripHeavyMediaForSync(syncProj, includeHeavy),
       };
 
@@ -2003,17 +2454,9 @@ export default function App() {
     presentationActive;
 
   useEffect(() => {
-    if (IS_PROJECTOR_FEED_MODE || !audio.active || !hasConnectedProjector) return;
-    const timer = window.setInterval(() => {
-      const lv = audio.levelsRef.current;
-      const frame: SyncedAudioFrame = {
-        bass: +lv.bass.toFixed(4),
-        mid: +lv.mid.toFixed(4),
-        treble: +lv.treble.toFixed(4),
-        energy: +lv.energy.toFixed(4),
-        beat: Boolean(lv.beat),
-        ts: Date.now(),
-      };
+    if (IS_PROJECTOR_FEED_MODE || !hasConnectedProjector) return;
+
+    const broadcastAudioFrame = (frame: SyncedAudioFrame) => {
       if (nativeDisplay?.connected) {
         sendNativeAudioFrame(frame);
       }
@@ -2036,9 +2479,44 @@ export default function App() {
           // ignore
         }
       }
+    };
+
+    if (!audio.active || !audioSettings.enabled) {
+      broadcastAudioFrame({
+        bass: 0,
+        mid: 0,
+        treble: 0,
+        energy: 0,
+        beat: false,
+        isActive: false,
+        ts: Date.now(),
+      });
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const lv = audio.levelsRef.current;
+      const frame: SyncedAudioFrame = {
+        bass: +lv.bass.toFixed(4),
+        mid: +lv.mid.toFixed(4),
+        treble: +lv.treble.toFixed(4),
+        energy: +lv.energy.toFixed(4),
+        beat: Boolean(lv.beat),
+        isActive: Boolean(lv.isActive),
+        spectrum: lv.spectrum ? Array.from(lv.spectrum) : undefined,
+        waveform: lv.waveform ? Array.from(lv.waveform) : undefined,
+        ts: Date.now(),
+      };
+      broadcastAudioFrame(frame);
     }, 33);
     return () => window.clearInterval(timer);
-  }, [audio.active, audio.levelsRef, hasConnectedProjector, nativeDisplay?.connected]);
+  }, [
+    audio.active,
+    audio.levelsRef,
+    audioSettings.enabled,
+    hasConnectedProjector,
+    nativeDisplay?.connected,
+  ]);
 
   useEffect(() => {
     if (IS_PROJECTOR_FEED_MODE || !hasConnectedProjector) return;
@@ -2101,7 +2579,7 @@ export default function App() {
       };
     }).PresentationRequest;
     if (!PresReq) {
-      showToast('Cast API not supported here — use Wireless QR or Wired Projector Window');
+      showToast('Cast unsupported');
       return;
     }
     if (presentationConnRef.current) {
@@ -2112,6 +2590,10 @@ export default function App() {
         // ignore
       }
       presentationConnRef.current = null;
+    }
+    if (!projectorFeedUrl) {
+      showToast('Configure a relay URL first');
+      return;
     }
     try {
       const req = new PresReq([projectorFeedUrl]);
@@ -2137,17 +2619,17 @@ export default function App() {
         if (presentationConnRef.current === conn) presentationConnRef.current = null;
       });
       sendNow();
-      showToast('Connected to external cast display');
+      showToast('Cast connected');
     } catch {
-      showToast('No cast display selected — open Wireless QR URL on your projector');
+      showToast('No cast selected');
     }
   }, [projectorFeedUrl, showToast]);
 
   const handleCopyProjectorUrl = useCallback((overrideUrl?: string) => {
     const target = overrideUrl ?? projectorFeedUrl;
     navigator.clipboard?.writeText(target).then(
-      () => showToast('Copied Projector Feed URL'),
-      () => showToast('Copy URL manually from Connect Projector'),
+      () => showToast('Link copied'),
+      () => showToast('Copy failed'),
     );
   }, [projectorFeedUrl, showToast]);
 
@@ -2215,7 +2697,7 @@ export default function App() {
           secondaryProjectorPosition: 'auto',
           splitPreviewOrientation: undefined,
         });
-        showToast('Secondary display: Auto');
+        showToast('Display: Auto');
       } else if (nextOrient === 'landscape') {
         const nextPos: SecondaryProjectorPosition =
           secondaryProjectorPosition === 'left' ? 'left' : 'right';
@@ -2226,8 +2708,8 @@ export default function App() {
         });
         showToast(
           nextPos === 'left'
-            ? 'Landscape Split: Projector Left · Editor Right'
-            : 'Landscape Split: Editor Left · Projector Right',
+            ? 'Projector Left'
+            : 'Projector Right',
         );
       } else {
         const nextPos: SecondaryProjectorPosition =
@@ -2239,8 +2721,8 @@ export default function App() {
         });
         showToast(
           nextPos === 'bottom'
-            ? 'Portrait Split: Editor Top · Projector Bottom'
-            : 'Portrait Split: Projector Top · Editor Bottom',
+            ? 'Projector Bottom'
+            : 'Projector Top',
         );
       }
     },
@@ -2276,7 +2758,7 @@ export default function App() {
               : pos === 'bottom'
                 ? 'Editor Top · Projector Bottom'
                 : 'Auto';
-      showToast(`Secondary display: ${label}`);
+      showToast(`Display: ${label}`);
     },
     [handleUpdateSettings, showToast],
   );
@@ -2286,15 +2768,12 @@ export default function App() {
     const idx = order.indexOf(mappingStyle);
     const next = order[(idx + 1) % order.length];
     commitProject((prev) => ({ ...prev, mappingStyle: next }), false);
-    showToast(
-      `Mapping style: ${next === 'corner_pin' ? 'Corner Pin' : next === 'grid' ? 'Grid Snap' : 'Freeform'}`,
-    );
+    showToast(next === 'corner_pin' ? 'Corner Pin' : next === 'grid' ? 'Grid Snap' : 'Freeform');
   }, [commitProject, mappingStyle, showToast]);
 
-  // Multi-Scene Switcher with smooth crossfade transition
-  const handleSelectScene = useCallback(
+  // Multi-Scene Switcher with smooth crossfade & optional beat-synced cue quantization
+  const executeSceneSwitch = useCallback(
     (id: string) => {
-      if (id === activeSceneId) return;
       const doSwitch = () => {
         const prev = projectRef.current;
         const target = (prev.scenes ?? []).find((s) => s.id === id);
@@ -2321,9 +2800,43 @@ export default function App() {
       } else {
         doSwitch();
       }
-      showToast(`Switched to ${scenes.find((s) => s.id === id)?.name ?? 'Scene'}`);
+      showToast(scenes.find((s) => s.id === id)?.name ?? 'Scene');
     },
-    [activeSceneId, playlistSettings.crossfadeMs, scenes, settings.disableAppAnimations, showToast],
+    [playlistSettings.crossfadeMs, scenes, settings.disableAppAnimations, showToast],
+  );
+
+  const handleSelectScene = useCallback(
+    (id: string) => {
+      if (id === activeSceneId) {
+        if (queuedSceneId) {
+          window.clearTimeout(beatTimerRef.current);
+          setQueuedSceneId(null);
+          showToast('Queue canceled');
+        }
+        return;
+      }
+      if (beatSyncInterval > 0 && scenes.length > 1 && !settings.disableAppAnimations) {
+        if (queuedSceneId === id) {
+          window.clearTimeout(beatTimerRef.current);
+          setQueuedSceneId(null);
+          showToast('Queue canceled');
+          return;
+        }
+        window.clearTimeout(beatTimerRef.current);
+        const beatMs = (60 / Math.max(40, Math.min(240, bpm))) * 1000;
+        const intervalMs = beatMs * beatSyncInterval;
+        const waitMs = Math.max(60, Math.round(intervalMs - (Date.now() % intervalMs)));
+        setQueuedSceneId(id);
+        showToast('Queued');
+        beatTimerRef.current = window.setTimeout(() => {
+          setQueuedSceneId(null);
+          executeSceneSwitch(id);
+        }, waitMs);
+        return;
+      }
+      executeSceneSwitch(id);
+    },
+    [activeSceneId, beatSyncInterval, bpm, executeSceneSwitch, queuedSceneId, scenes.length, settings.disableAppAnimations, showToast],
   );
 
   // Auto-Advance Show Playlist Loop
@@ -2356,8 +2869,292 @@ export default function App() {
     }, true);
     setSelectedShapeId(null);
     setMultiSelectedIds([]);
-    showToast(`Created ${createdName}`);
+    showToast(`Added ${createdName}`);
   }, [commitProject, showToast]);
+
+  // --- Independent Play-Mode Visual Slots (Video 1: Full Projector + multi-shape + All/Clear) ---
+  const activeSceneObj = useMemo(
+    () => scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null,
+    [activeSceneId, scenes],
+  );
+
+  const activeSceneVisualSlots = useMemo(
+    () => resolveSceneVisualSlots(project.shapes, activeSceneObj?.visualSlots),
+    [activeSceneObj?.visualSlots, project.shapes],
+  );
+
+  useEffect(() => {
+    if (activeSceneVisualSlots.length === 0) {
+      if (activeVisualSlotId !== null) setActiveVisualSlotId(null);
+      return;
+    }
+    if (!activeVisualSlotId || !activeSceneVisualSlots.some((s) => s.id === activeVisualSlotId)) {
+      setActiveVisualSlotId(activeSceneVisualSlots[0].id);
+    }
+  }, [activeSceneVisualSlots, activeVisualSlotId]);
+
+  const updateActiveSceneVisualSlots = useCallback(
+    (updater: (slots: SceneVisualSlot[], shapes: MappedShape[]) => SceneVisualSlot[], recordHistory = true) => {
+      commitProject((prev) => {
+        const curScenes = prev.scenes ?? [{ id: prev.activeSceneId ?? 'scene_1', name: 'Scene 1', shapes: prev.shapes }];
+        const targetSceneId = prev.activeSceneId ?? curScenes[0].id;
+        const targetScene = curScenes.find((sc) => sc.id === targetSceneId) ?? curScenes[0];
+        const baseSlots = resolveSceneVisualSlots(prev.shapes, targetScene.visualSlots);
+        const nextSlots = updater(baseSlots, prev.shapes).map((sl, idx) => ({ ...sl, order: idx }));
+
+        // Project assigned visual slots onto shapes cleanly (highest order wins per shape)
+        let nextShapes = prev.shapes;
+        const sortedActive = [...nextSlots].filter((s) => !s.hidden).sort((a, b) => a.order - b.order);
+        const assignedMap = new Map<string, SceneVisualSlot>();
+        for (const sl of sortedActive) {
+          for (const sid of sl.shapeIds) assignedMap.set(sid, sl);
+        }
+        nextShapes = prev.shapes.map((sh) => {
+          const slot = assignedMap.get(sh.id);
+          if (!slot) return sh;
+          return applyVisualSlotToShape(sh, slot);
+        });
+
+        const nextScenes = curScenes.map((sc) =>
+          sc.id === targetScene.id ? { ...sc, shapes: nextShapes, visualSlots: nextSlots } : sc,
+        );
+        return {
+          ...prev,
+          shapes: nextShapes,
+          scenes: nextScenes,
+        };
+      }, recordHistory);
+    },
+    [commitProject],
+  );
+
+  const handleAddVisualSlot = useCallback(() => {
+    const newSlot = createEmptyVisualSlot(
+      activeSceneVisualSlots.length,
+      'tunnel_vortex',
+      '#8B7CF6',
+      '#22D3EE',
+      `Visual ${activeSceneVisualSlots.length + 1}`,
+    );
+    updateActiveSceneVisualSlots((slots) => [...slots, newSlot], true);
+    setActiveVisualSlotId(newSlot.id);
+    setVisualModalOpen(true);
+  }, [activeSceneVisualSlots.length, updateActiveSceneVisualSlots]);
+
+  const handleToggleVisualSlotFullProjector = useCallback(
+    (slotId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots) =>
+          slots.map((sl) =>
+            sl.id === slotId ? { ...sl, fullProjector: !sl.fullProjector } : sl,
+          ),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleToggleVisualSlotShape = useCallback(
+    (slotId: string, shapeId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots) =>
+          slots.map((sl) => {
+            if (sl.id !== slotId) return sl;
+            const has = sl.shapeIds.includes(shapeId);
+            return {
+              ...sl,
+              shapeIds: has
+                ? sl.shapeIds.filter((id) => id !== shapeId)
+                : [...sl.shapeIds, shapeId],
+            };
+          }),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleAssignVisualSlotAll = useCallback(
+    (slotId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots, shapes) =>
+          slots.map((sl) =>
+            sl.id === slotId ? { ...sl, shapeIds: shapes.map((s) => s.id) } : sl,
+          ),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleClearVisualSlot = useCallback(
+    (slotId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots) =>
+          slots.map((sl) =>
+            sl.id === slotId ? { ...sl, fullProjector: false, shapeIds: [] } : sl,
+          ),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleDuplicateVisualSlot = useCallback(
+    (slotId: string) => {
+      let clonedId: string | null = null;
+      updateActiveSceneVisualSlots((slots) => {
+        const src = slots.find((s) => s.id === slotId);
+        if (!src) return slots;
+        const clone: SceneVisualSlot = {
+          ...src,
+          id: `vslot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: `${src.name} Copy`,
+          shapeIds: [],
+          fullProjector: false,
+        };
+        clonedId = clone.id;
+        return [...slots, clone];
+      }, true);
+      if (clonedId) setActiveVisualSlotId(clonedId);
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleDeleteVisualSlot = useCallback(
+    (slotId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots) => slots.filter((s) => s.id !== slotId),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleToggleVisualSlotHidden = useCallback(
+    (slotId: string) => {
+      updateActiveSceneVisualSlots(
+        (slots) => slots.map((s) => (s.id === slotId ? { ...s, hidden: !s.hidden } : s)),
+        true,
+      );
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  const handleReorderVisualSlot = useCallback(
+    (slotId: string, dir: 'up' | 'down') => {
+      updateActiveSceneVisualSlots((slots) => {
+        const idx = slots.findIndex((s) => s.id === slotId);
+        if (idx < 0) return slots;
+        const target = dir === 'up' ? idx + 1 : idx - 1;
+        if (target < 0 || target >= slots.length) return slots;
+        const next = [...slots];
+        const [item] = next.splice(idx, 1);
+        next.splice(target, 0, item);
+        return next;
+      }, true);
+    },
+    [updateActiveSceneVisualSlots],
+  );
+
+  // --- Pro Multi-Track Timeline Playback, Audio Sync & Live Overrides ---
+  useEffect(() => {
+    if (project.timelineSequence && project.timelineSequence.cues.length > 0 && timelineSequence.cues.length === 0) {
+      setTimelineSequence(project.timelineSequence);
+      setTimelineCues(project.timelineSequence.cues);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!timelinePlaying) return;
+    let rafId = 0;
+    let last = performance.now();
+    const total = getTimelineTotalSec(timelineSequence);
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      setTimelinePlayhead((prev) => {
+        const next = prev + dt;
+        const loopEnd = timelineSequence.loopEndSec ?? total;
+        const loopStart = timelineSequence.loopStartSec ?? 0;
+        if (next >= loopEnd) {
+          if (timelineSequence.loopEnabled) return loopStart;
+          setTimelinePlaying(false);
+          return loopEnd;
+        }
+        return next;
+      });
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [timelinePlaying, timelineSequence]);
+
+  const timelineOverrides = useMemo<TimelineOverrides | null>(() => {
+    if (!timelinePlaying && !timelineOpen) return null;
+    if (timelineSequence.cues.length === 0) return null;
+    return computeTimelineOverrides(timelineSequence, timelinePlayhead, activeSceneId);
+  }, [activeSceneId, timelineOpen, timelinePlaying, timelinePlayhead, timelineSequence]);
+
+  // Switch active scene automatically during Timeline playback
+  useEffect(() => {
+    if (!timelinePlaying || !timelineOverrides) return;
+    if (timelineOverrides.activeSceneId && timelineOverrides.activeSceneId !== activeSceneId) {
+      const targetExists = scenes.some((s) => s.id === timelineOverrides.activeSceneId);
+      if (targetExists) executeSceneSwitch(timelineOverrides.activeSceneId);
+    }
+  }, [activeSceneId, executeSceneSwitch, scenes, timelineOverrides, timelinePlaying]);
+
+  // Keep optional Timeline Audio Track synced to playhead
+  useEffect(() => {
+    const el = timelineAudioElRef.current;
+    const track = timelineSequence.audioTrack;
+    if (!el || !track) return;
+    el.volume = Math.max(0, Math.min(1, track.volume));
+    el.muted = Boolean(track.muted);
+    const localSec = timelinePlayhead - track.offsetSec;
+    if (timelinePlaying && localSec >= 0 && localSec < track.durationSec) {
+      if (Math.abs(el.currentTime - localSec) > 0.25) {
+        try { el.currentTime = localSec; } catch { /* ignore */ }
+      }
+      if (el.paused) {
+        el.play().catch(() => {});
+      }
+    } else if (!el.paused) {
+      el.pause();
+    }
+  }, [timelinePlaying, timelinePlayhead, timelineSequence.audioTrack]);
+
+  // Compute full-projector backdrop & final non-destructive rendered shapes
+  const fullProjectorBgShape = useMemo(
+    () => getActiveFullProjectorShape(activeSceneObj?.visualSlots),
+    [activeSceneObj?.visualSlots],
+  );
+
+  const activeCompareSnapshot = useMemo(
+    () =>
+      compareSnapshotId
+        ? sceneSnapshots.find((s) => s.id === compareSnapshotId) ?? null
+        : null,
+    [compareSnapshotId, sceneSnapshots],
+  );
+
+  const renderedStageShapes = useMemo(() => {
+    const base = activeCompareSnapshot ? activeCompareSnapshot.shapes : project.shapes;
+    const withBg = fullProjectorBgShape ? [fullProjectorBgShape, ...base] : base;
+    if (!timelineOverrides) return withBg;
+    return withBg.map((sh) => applyTimelineOverridesToShape(sh, timelineOverrides));
+  }, [activeCompareSnapshot, fullProjectorBgShape, project.shapes, timelineOverrides]);
+
+  const effectiveSceneFadeOpacity = Math.max(
+    sceneFadeOpacity,
+    timelineOverrides?.fadeBlack ?? 0,
+  );
+  timelineFadeBlackRef.current = timelineOverrides?.fadeBlack ?? 0;
+  renderedFullProjectorForSyncRef.current = fullProjectorBgShape
+    ? applyTimelineOverridesToShape(fullProjectorBgShape, timelineOverrides)
+    : null;
 
   const handleDeleteScene = useCallback(
     (id: string) => {
@@ -2381,7 +3178,7 @@ export default function App() {
         setSelectedShapeId(null);
         setMultiSelectedIds([]);
       }
-      showToast('Deleted scene');
+      showToast('Scene deleted');
     },
     [commitProject, showToast],
   );
@@ -2400,7 +3197,7 @@ export default function App() {
     setPast(nextPast);
     setFuture(nextFuture);
     setProject(previous);
-    showToast('Undid last action');
+    showToast('Undone');
   }, [showToast]);
 
   const handleRedo = useCallback(() => {
@@ -2417,16 +3214,95 @@ export default function App() {
     setPast(nextPast);
     setFuture(nextFuture);
     setProject(next);
-    showToast('Redid action');
+    showToast('Redone');
   }, [showToast]);
+
+  const handleJumpToPast = useCallback(
+    (index: number) => {
+      const p = pastRef.current;
+      if (index < 0 || index >= p.length) return;
+      const target = p[index];
+      const current = projectRef.current;
+      const nextPast = p.slice(0, index);
+      const nextFuture = [...p.slice(index + 1).reverse(), current, ...futureRef.current];
+      pastRef.current = nextPast;
+      futureRef.current = nextFuture;
+      projectRef.current = target;
+      setPast(nextPast);
+      setFuture(nextFuture);
+      setProject(target);
+      showToast('Restored step');
+    },
+    [showToast],
+  );
+
+  const handleJumpToFuture = useCallback(
+    (index: number) => {
+      const f = futureRef.current;
+      if (index < 0 || index >= f.length) return;
+      const target = f[index];
+      const current = projectRef.current;
+      const nextPast = [...pastRef.current, current, ...f.slice(0, index)];
+      const nextFuture = f.slice(index + 1);
+      pastRef.current = nextPast;
+      futureRef.current = nextFuture;
+      projectRef.current = target;
+      setPast(nextPast);
+      setFuture(nextFuture);
+      setProject(target);
+      showToast('Jumped ahead');
+    },
+    [showToast],
+  );
+
+  const handleSaveSceneSnapshot = useCallback(
+    (name: string) => {
+      const entry: SceneSnapshotEntry = {
+        id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        createdAt: new Date().toISOString(),
+        bgColor: '#0d0b17',
+        shapes: cloneShapesWithFreshIds(projectRef.current.shapes, Date.now()),
+      };
+      saveSnapshotsToStorage([entry, ...sceneSnapshots].slice(0, 24));
+      showToast('Snapshot saved');
+    },
+    [saveSnapshotsToStorage, sceneSnapshots, showToast],
+  );
+
+  const handleRestoreSceneSnapshot = useCallback(
+    (entry: SceneSnapshotEntry) => {
+      const fresh = cloneShapesWithFreshIds(entry.shapes, Date.now());
+      commitProject((prev) => ({ ...prev, shapes: fresh }), true);
+      setCompareSnapshotId(null);
+      setSelectedShapeId(null);
+      setMultiSelectedIds([]);
+      setSceneToolsOpen(false);
+      showToast('Snapshot loaded');
+    },
+    [commitProject, showToast],
+  );
+
+  const handleDeleteSceneSnapshot = useCallback(
+    (id: string) => {
+      if (compareSnapshotId === id) setCompareSnapshotId(null);
+      saveSnapshotsToStorage(sceneSnapshots.filter((s) => s.id !== id));
+      showToast('Deleted');
+    },
+    [compareSnapshotId, saveSnapshotsToStorage, sceneSnapshots, showToast],
+  );
 
   // Shape CRUD (routes Text, Outline, Cube, and Box to effortless interactive builders)
   const handleAddShape = useCallback(
     (type: ShapeType) => {
       if (type === 'text' || type === 'outline' || type === 'cube' || type === 'box') {
-        setActiveWorkspace('studio');
         setStudioMode('fit');
         setActiveBuilder(type);
+        return;
+      }
+      if (type === 'png') {
+        setStudioMode('fit');
+        setPngRemoverState({ mode: 'create' });
         return;
       }
       const nextShape = createShape(type, project.shapes.length);
@@ -2435,9 +3311,8 @@ export default function App() {
         shapes: [...prev.shapes, nextShape],
       }));
       setSelectedShapeId(nextShape.id);
-      setActiveWorkspace('studio');
       setShowMapChecker(true);
-      showToast(`Added ${nextShape.name} — drag corners to map`);
+      showToast(`Added ${nextShape.name}`);
     },
     [commitProject, project.shapes.length, showToast],
   );
@@ -2458,7 +3333,7 @@ export default function App() {
       commitProject((prev) => ({ ...prev, shapes: [...prev.shapes, nextShape] }));
       setSelectedShapeId(nextShape.id);
       setActiveBuilder('none');
-      showToast(`Added "${textValue}" — drag corners to align`);
+      showToast(`Added "${textValue}"`);
     },
     [commitProject, project.shapes.length, showToast],
   );
@@ -2477,6 +3352,53 @@ export default function App() {
       setActiveBuilder('none');
       setShowMapChecker(true);
       showToast(label);
+    },
+    [commitProject, showToast],
+  );
+
+  const handleAddQuickRig = useCallback(
+    (rigId: QuickRigId) => {
+      const rigShapes = buildQuickRigShapes(rigId, project.shapes.length);
+      if (rigShapes.length === 0) return;
+      const meta = QUICK_RIG_LAYOUTS.find((r) => r.id === rigId);
+      commitProject((prev) => ({
+        ...prev,
+        shapes: [...prev.shapes, ...rigShapes],
+      }));
+      setSelectedShapeId(rigShapes[rigShapes.length - 1].id);
+      setShowMapChecker(true);
+      showToast(`Added ${meta?.label ?? 'Layout'}`);
+    },
+    [commitProject, project.shapes.length, showToast],
+  );
+
+  const handleAddParametricShape = useCallback(
+    (kind: ParametricShapeKind) => {
+      const created = buildParametricShapes(kind, project.shapes.length);
+      if (created.length === 0) return;
+      const meta = PARAMETRIC_SHAPE_CATALOG.find((item) => item.kind === kind);
+      commitProject(
+        (prev) => ({ ...prev, shapes: [...prev.shapes, ...created] }),
+        true,
+      );
+      setSelectedShapeId(created[0].id);
+      setShowMapChecker(true);
+      showToast(`Added ${meta?.label ?? 'Shape'}`);
+    },
+    [commitProject, project.shapes.length, showToast],
+  );
+
+  const handleApplyQuickLayout = useCallback(
+    (entry: QuickLayoutEntry) => {
+      const freshShapes = cloneShapesWithFreshIds(entry.shapes, Date.now());
+      if (freshShapes.length === 0) return;
+      commitProject((prev) => ({
+        ...prev,
+        shapes: [...prev.shapes, ...freshShapes],
+      }));
+      setSelectedShapeId(freshShapes[freshShapes.length - 1].id);
+      setShowMapChecker(true);
+      showToast(`Added ${entry.label}`);
     },
     [commitProject, showToast],
   );
@@ -2505,6 +3427,57 @@ export default function App() {
       );
     },
     [commitProject],
+  );
+
+  const handleConfirmTransparentPng = useCallback(
+    (objectUrl: string, fileName: string, file: File) => {
+      if (objectUrl.startsWith('blob:')) managedBlobUrlsRef.current.add(objectUrl);
+      void registerMediaFileInIdb(objectUrl, 'image', file).then((ref) => {
+        if (ref) setMediaSyncVersion((v) => v + 1);
+      });
+      setShowMapChecker(false);
+
+      if (pngRemoverState?.mode === 'edit' && pngRemoverState.shapeId) {
+        handleUpdateShape(
+          pngRemoverState.shapeId,
+          {
+            isMask: false,
+            visualSource: 'image',
+            mediaDataUrl: objectUrl,
+            mediaFileName: fileName,
+            videoDataUrl: undefined,
+            videoFileName: undefined,
+            sketchDataUrl: undefined,
+            sketchAnimation: undefined,
+            mediaFitMode: 'fill',
+            mediaZoom: 1,
+            mediaPan: { x: 0, y: 0 },
+            visualFitMode: 'fit',
+            visualCrop: undefined,
+          },
+          true,
+        );
+        showToast(`Updated ${fileName}`);
+      } else {
+        const nextShape = createShape('png', project.shapes.length);
+        nextShape.isMask = false;
+        nextShape.visualSource = 'image';
+        nextShape.mediaDataUrl = objectUrl;
+        nextShape.mediaFileName = fileName;
+        nextShape.blendMode = 'normal';
+        nextShape.opacity = 1;
+        nextShape.mediaFitMode = 'fill';
+        nextShape.visualFitMode = 'fit';
+        commitProject((prev) => ({
+          ...prev,
+          shapes: [...prev.shapes, nextShape],
+        }));
+        setSelectedShapeId(nextShape.id);
+        showToast(`Added ${fileName}`);
+      }
+      setPngRemoverState(null);
+    },
+    [commitProject, handleUpdateShape, pngRemoverState, project.shapes.length, showToast],
   );
 
   const handleBatchUpdateShapes = useCallback(
@@ -2593,7 +3566,36 @@ export default function App() {
           true,
         );
         pushRecentVisual(preset);
-        showToast(`Applied ${preset.replace(/_/g, ' ')} to all shapes`);
+        showToast(`Applied to all`);
+        return;
+      }
+      const activeSlotObj =
+        studioMode === 'play' && activeSceneVisualSlots.length > 0
+          ? activeSceneVisualSlots.find((s) => s.id === activeVisualSlotId) ??
+            activeSceneVisualSlots[0]
+          : null;
+      if (activeSlotObj) {
+        updateActiveSceneVisualSlots((slots) =>
+          slots.map((sl) =>
+            sl.id === activeSlotObj.id
+              ? {
+                  ...sl,
+                  visualSource: 'shader',
+                  mediaDataUrl: undefined,
+                  videoDataUrl: undefined,
+                  sketchDataUrl: undefined,
+                  effect: {
+                    ...sl.effect,
+                    preset,
+                    color: color ?? sl.effect.color,
+                    secondaryColor: secondaryColor ?? sl.effect.secondaryColor,
+                  },
+                }
+              : sl,
+          ),
+        );
+        pushRecentVisual(preset);
+        showToast(`Applied to ${activeSlotObj.name}`);
         return;
       }
       const id = ensureTargetShape();
@@ -2622,9 +3624,90 @@ export default function App() {
         true,
       );
       pushRecentVisual(preset);
-      showToast(`Applied ${preset.replace(/_/g, ' ')}`);
+      const isAudioPreset =
+        preset === 'audio_spectrum' ||
+        preset === 'audio_waveform' ||
+        preset === 'audio_radial' ||
+        preset === 'audio_plasma' ||
+        preset === 'audio_ribbons' ||
+        preset === 'audio_particles' ||
+        preset === 'audio_vu_meter' ||
+        preset === 'milkdrop';
+      if (isAudioPreset && !audio.active) {
+        showToast(`Applied ${preset.replace(/_/g, ' ')}`);
+      } else {
+        showToast(`Applied ${preset.replace(/_/g, ' ')}`);
+      }
     },
-    [commitProject, ensureTargetShape, handleUpdateShape, project.shapes, pushRecentVisual, settings.autoAssignNewVisuals, showToast],
+    [
+      activeSceneVisualSlots,
+      activeVisualSlotId,
+      audio.active,
+      commitProject,
+      ensureTargetShape,
+      handleUpdateShape,
+      project.shapes,
+      pushRecentVisual,
+      settings.autoAssignNewVisuals,
+      showToast,
+      studioMode,
+      updateActiveSceneVisualSlots,
+    ],
+  );
+
+  const handleApplySmartRecipe = useCallback(
+    (recipe: SmartReactiveRecipe) => {
+      if (settings.autoAssignNewVisuals && project.shapes.length > 0) {
+        commitProject(
+          (prev) => ({
+            ...prev,
+            shapes: prev.shapes.map((s) => ({
+              ...s,
+              isMask: false,
+              visualSource: 'shader',
+              mediaDataUrl: undefined,
+              videoDataUrl: undefined,
+              sketchDataUrl: undefined,
+              effect: {
+                ...s.effect,
+                preset: recipe.preset,
+                color: recipe.color,
+                secondaryColor: recipe.secondaryColor,
+                speed: recipe.speed,
+                intensity: recipe.intensity,
+              },
+              ...(recipe.audioBand ? { audioBand: recipe.audioBand } : {}),
+            })),
+          }),
+          true,
+        );
+      } else {
+        const id = ensureTargetShape();
+        handleUpdateShape(
+          id,
+          {
+            isMask: false,
+            visualSource: 'shader',
+            mediaDataUrl: undefined,
+            videoDataUrl: undefined,
+            sketchDataUrl: undefined,
+            effect: {
+              preset: recipe.preset,
+              color: recipe.color,
+              secondaryColor: recipe.secondaryColor,
+              speed: recipe.speed,
+              intensity: recipe.intensity,
+            },
+            ...(recipe.audioBand ? { audioBand: recipe.audioBand } : {}),
+          },
+          true,
+        );
+      }
+      setAudioSettings((prev) => ({ ...prev, ...recipe.audioPatch }));
+      pushRecentVisual(recipe.preset);
+      showToast(`Applied ${recipe.name}`);
+    },
+    [commitProject, ensureTargetShape, handleUpdateShape, project.shapes.length, pushRecentVisual, settings.autoAssignNewVisuals, showToast],
   );
 
   const handleApplySolidColor = useCallback(
@@ -2648,7 +3731,7 @@ export default function App() {
         true,
       );
       pushRecentVisual('solid_color');
-      showToast('Applied solid color');
+      showToast('Color applied');
     },
     [ensureTargetShape, handleUpdateShape, project.shapes, pushRecentVisual, showToast],
   );
@@ -2692,7 +3775,7 @@ export default function App() {
         },
         true,
       );
-      showToast(`Loaded image: ${fileName}`);
+      showToast(`Image loaded`);
     },
     [ensureTargetShape, handleUpdateShape, project.shapes, showToast],
   );
@@ -2749,7 +3832,7 @@ export default function App() {
         },
         true,
       );
-      showToast(`Playing video: ${fileName}`);
+      showToast(`Video playing`);
     },
     [ensureTargetShape, handleUpdateShape, project.shapes, showToast],
   );
@@ -2782,7 +3865,7 @@ export default function App() {
         },
         true,
       );
-      showToast('Applied neon sketch');
+      showToast('Sketch applied');
     },
     [ensureTargetShape, handleUpdateShape, project.shapes, showToast],
   );
@@ -2821,26 +3904,90 @@ export default function App() {
         true,
       );
       const sceneName = scenes.find((sc) => sc.id === activeSceneId)?.name ?? 'Scene 1';
-      showToast(`Saved "${sketch.name}" (${sketch.frames.length}f) to ${sceneName}`);
+      showToast(`Saved "${sketch.name}"`);
     },
     [activeSceneId, ensureTargetShape, handleUpdateShape, project.shapes, scenes, showToast],
   );
 
-  const handleToggleLiveVideoInput = useCallback(async () => {
-    if (liveVideoStream) {
-      liveVideoStream.getTracks().forEach((t) => t.stop());
-      setLiveVideoStream(null);
-      showToast('Stopped live video input');
-      return;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraPermissionError('Camera capture is unavailable on this device or browser.');
-      showToast('Camera/capture device unavailable');
-      return;
-    }
-    setCameraPermissionError(null);
+  const openCameraStream = useCallback(async (facing: CameraFacingMode): Promise<MediaStream> => {
+    const baseVideo: MediaTrackConstraints = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
+    // 1. Standard ideal facingMode request (works smoothly on most phones & laptops)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      return await navigator.mediaDevices.getUserMedia({
+        video: { ...baseVideo, facingMode: { ideal: facing } },
+        audio: false,
+      });
+    } catch {
+      // continue to device-label fallback
+    }
+    // 2. Match explicit videoinput device by label if multiple cameras exist
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      const pattern = facing === 'environment' ? /back|rear|environment|world|wide/i : /front|user|selfie|facetime/i;
+      const matched = cams.find((c) => pattern.test(c.label));
+      if (matched?.deviceId) {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { ...baseVideo, deviceId: { exact: matched.deviceId } },
+          audio: false,
+        });
+      }
+    } catch {
+      // continue to plain fallback
+    }
+    // 3. Minimal facingMode / generic video fallback
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing },
+        audio: false,
+      });
+    } catch {
+      return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+  }, []);
+
+  const handleToggleLiveVideoInput = useCallback(
+    async (overrideFacing?: CameraFacingMode, forceRestart = false) => {
+      const targetFacing = overrideFacing ?? cameraFacingMode;
+      if (liveVideoStream && !forceRestart) {
+        if (streamRef.current !== liveVideoStream) {
+          liveVideoStream.getTracks().forEach((t) => t.stop());
+        }
+        setLiveVideoStream(null);
+        showToast('Live video off');
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraPermissionError('Camera capture is unavailable on this device or browser.');
+        showToast('Camera unavailable');
+        return;
+      }
+      setCameraPermissionError(null);
+      if (overrideFacing) {
+        setCameraFacingMode(overrideFacing);
+      }
+      const prevStream = liveVideoStream;
+      if (prevStream && streamRef.current !== prevStream) {
+        prevStream.getTracks().forEach((t) => t.stop());
+      }
+      let stream: MediaStream;
+      try {
+        stream = await openCameraStream(targetFacing);
+      } catch {
+        // Android hardware may lock camera when Mapping Background is already streaming it
+        if (streamRef.current && streamRef.current.active) {
+          stream = streamRef.current;
+        } else {
+          setCameraPermissionError(
+            'Camera access was blocked. Allow Camera in your browser site settings, then tap Live Video Input again.',
+          );
+          showToast('Camera denied');
+          return;
+        }
+      }
       setLiveVideoStream(stream);
       const id = ensureTargetShape();
       handleUpdateShape(
@@ -2861,14 +4008,10 @@ export default function App() {
         },
         true,
       );
-      showToast('Live video input active');
-    } catch {
-      setCameraPermissionError(
-        'Camera access was blocked. Allow Camera in your browser site settings, then tap Live Video Input again.',
-      );
-      showToast('Camera permission denied');
-    }
-  }, [ensureTargetShape, handleUpdateShape, liveVideoStream, project.shapes, showToast]);
+      showToast(`${targetFacing === 'user' ? 'Front' : 'Rear'} camera on`);
+    },
+    [cameraFacingMode, ensureTargetShape, handleUpdateShape, liveVideoStream, openCameraStream, project.shapes, showToast],
+  );
 
   const handleTransformCommit = useCallback(
     (
@@ -2926,7 +4069,7 @@ export default function App() {
         const now = Date.now();
         if (!lastDeleteGuardRef.current || lastDeleteGuardRef.current.id !== id || now - lastDeleteGuardRef.current.at > 3000) {
           lastDeleteGuardRef.current = { id, at: now };
-          showToast(`Tap delete again to remove "${target.name}"`);
+          showToast('Tap again to delete');
           return;
         }
         lastDeleteGuardRef.current = null;
@@ -2940,9 +4083,11 @@ export default function App() {
       );
       if (selectedShapeId === id) setSelectedShapeId(null);
       setMultiSelectedIds((prev) => prev.filter((item) => item !== id));
-      showToast(`Deleted "${target.name}" — Ctrl+Z to undo`);
+      showToast(`Deleted "${target.name}"`, {
+        onUndo: settings.toastShowUndo !== false ? handleUndo : undefined,
+      });
     },
-    [commitProject, project.shapes, selectedShapeId, settings.confirmBeforeDelete, showToast],
+    [commitProject, handleUndo, project.shapes, selectedShapeId, settings.confirmBeforeDelete, settings.toastShowUndo, showToast],
   );
 
   const handleBatchDuplicateShapes = useCallback(
@@ -3028,8 +4173,8 @@ export default function App() {
       setMultiSelectedIds([]);
       showToast(
         targets.length === 1
-          ? `Deleted "${targets[0].name}" — Ctrl+Z to undo`
-          : `Deleted ${targets.length} shapes — Ctrl+Z to undo`,
+          ? `Deleted "${targets[0].name}"`
+          : `Deleted ${targets.length} shapes`,
       );
     },
     [commitProject, project.shapes, selectedShapeId, showToast],
@@ -3092,7 +4237,7 @@ export default function App() {
       }),
       true,
     );
-    showToast('Reset 4-corner keystone warp');
+    showToast('Warp reset');
   }, [commitProject, showToast]);
 
   const handleUpdateBackground = useCallback(
@@ -3105,61 +4250,100 @@ export default function App() {
   // Mapping Background Camera
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      if (streamRef.current !== liveVideoStreamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
       streamRef.current = null;
     }
+    setCameraStream(null);
     if (videoRef.current) {
       cleanupVideoElement(videoRef.current);
     }
     setCameraActive(false);
   }, []);
 
-  const startCamera = useCallback(async () => {
-    setCameraError(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('No camera API available on this device — use Load Photo instead.');
-      return;
-    }
-    let stream: MediaStream | null = null;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-    } catch {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false,
-        });
-      } catch {
-        setCameraError('Camera permission denied or no camera found. Use Load Photo fallback.');
+  const startCamera = useCallback(
+    async (overrideFacing?: CameraFacingMode) => {
+      const targetFacing = overrideFacing ?? project.background.cameraFacingMode ?? cameraFacingMode;
+      setCameraError(null);
+      setCameraFacingMode(targetFacing);
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError('No camera API available on this device — use Load Photo instead.');
         return;
       }
-    }
-    if (stream) {
-      streamRef.current = stream;
-      (window as any).__LUMEN_STREAM = stream;
-      setCameraActive(true);
-      handleUpdateBackground({
-        source: 'camera',
-        editorOnlyVisible: true,
-        isCameraFrozen: false,
-      });
-      const attach = () => {
-        if (videoRef.current && streamRef.current) {
-          if (videoRef.current.srcObject !== streamRef.current) {
-            videoRef.current.srcObject = streamRef.current;
-          }
-          videoRef.current.play().catch(() => {});
+      // Stop any existing background camera stream first so Android releases hardware cleanly
+      if (streamRef.current && streamRef.current !== liveVideoStream) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      let stream: MediaStream | null = null;
+      try {
+        stream = await openCameraStream(targetFacing);
+      } catch {
+        // Reuse live video input stream if Android hardware only allows one open camera
+        if (liveVideoStream && liveVideoStream.active) {
+          stream = liveVideoStream;
+        } else {
+          setCameraError('Camera denied or no camera found. Use Load Photo fallback.');
+          return;
         }
-      };
-      attach();
-      window.setTimeout(attach, 40);
-      window.setTimeout(attach, 150);
-      window.setTimeout(attach, 400);
-    }
-  }, [handleUpdateBackground]);
+      }
+      if (stream) {
+        streamRef.current = stream;
+        setCameraStream(stream);
+        setCameraActive(true);
+        handleUpdateBackground({
+          source: 'camera',
+          editorOnlyVisible: true,
+          isCameraFrozen: false,
+          cameraFacingMode: targetFacing,
+        });
+        showToast(`${targetFacing === 'user' ? 'Front' : 'Rear'} camera on`);
+      }
+    },
+    [cameraFacingMode, handleUpdateBackground, liveVideoStream, openCameraStream, project.background.cameraFacingMode, showToast],
+  );
+
+  const handleChangeCameraFacingMode = useCallback(
+    (nextFacing: CameraFacingMode) => {
+      setCameraFacingMode(nextFacing);
+      handleUpdateBackground({ cameraFacingMode: nextFacing });
+      if (cameraActive && liveVideoStream) {
+        // Release both then reopen cleanly on the selected lens
+        const oldBg = streamRef.current;
+        const oldLive = liveVideoStream;
+        streamRef.current = null;
+        oldBg?.getTracks().forEach((t) => t.stop());
+        if (oldLive !== oldBg) oldLive.getTracks().forEach((t) => t.stop());
+        setCameraStream(null);
+        setLiveVideoStream(null);
+        void openCameraStream(nextFacing)
+          .then((stream) => {
+            streamRef.current = stream;
+            setCameraStream(stream);
+            setLiveVideoStream(stream);
+            setCameraActive(true);
+            handleUpdateBackground({
+              source: 'camera',
+              editorOnlyVisible: true,
+              isCameraFrozen: false,
+              cameraFacingMode: nextFacing,
+            });
+            showToast(`${nextFacing === 'user' ? 'Front' : 'Rear'} camera`);
+          })
+          .catch(() => {
+            setCameraActive(false);
+            setCameraError('Could not switch camera on this device.');
+          });
+        return;
+      }
+      if (cameraActive) {
+        void startCamera(nextFacing);
+      } else if (liveVideoStream) {
+        void handleToggleLiveVideoInput(nextFacing, true);
+      }
+    },
+    [cameraActive, handleToggleLiveVideoInput, handleUpdateBackground, liveVideoStream, openCameraStream, showToast, startCamera],
+  );
 
   const freezeCamera = useCallback(() => {
     const vid = videoRef.current;
@@ -3171,7 +4355,7 @@ export default function App() {
     if (!ctx) return;
     ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
     handleUpdateBackground({ frozenFrameDataUrl: canvas.toDataURL('image/jpeg', 0.88), isCameraFrozen: true });
-    showToast('Camera frame frozen as reference');
+    showToast('Frame frozen');
   }, [handleUpdateBackground, showToast]);
 
   const resumeCamera = useCallback(() => {
@@ -3183,9 +4367,18 @@ export default function App() {
   }, [handleUpdateBackground]);
 
   useEffect(() => () => {
-    stopCamera();
-    liveVideoStream?.getTracks().forEach((t) => t.stop());
-  }, [liveVideoStream, stopCamera]);
+    const bgStream = streamRef.current;
+    const liveStream = liveVideoStreamRef.current;
+    streamRef.current = null;
+    liveVideoStreamRef.current = null;
+    bgStream?.getTracks().forEach((t) => t.stop());
+    if (liveStream && liveStream !== bgStream) {
+      liveStream.getTracks().forEach((t) => t.stop());
+    }
+    if (videoRef.current) {
+      cleanupVideoElement(videoRef.current);
+    }
+  }, []);
 
   useEffect(() => () => {
     for (const url of managedBlobUrlsRef.current) {
@@ -3312,11 +4505,10 @@ export default function App() {
           setMultiSelectedIds([]);
           setEditKeystonePins(false);
           setToolMode('move');
-          setActiveWorkspace('studio');
           setCurrentScreen('editor');
           showToast(`Loaded ${file.name}`);
         } catch {
-          showToast('Could not parse project JSON file');
+          showToast('Invalid JSON');
         }
       };
       reader.readAsText(file);
@@ -3342,9 +4534,8 @@ export default function App() {
     setOutputViewMode('editor');
     setIsPresenting(false);
     setStudioMode('fit');
-    setActiveWorkspace('studio');
     setCurrentScreen('editor');
-    showToast('Created new project — tap + to add a shape');
+    showToast('New project');
   }, [showToast, stopCamera, stopLiveVideoIfActive]);
 
   const handleOpenRecentProject = useCallback(
@@ -3365,7 +4556,6 @@ export default function App() {
       setOutputViewMode('editor');
       setIsPresenting(false);
       setStudioMode('fit');
-      setActiveWorkspace('studio');
       setCurrentScreen('editor');
       showToast(`Opened ${entry.name}`);
     },
@@ -3404,7 +4594,7 @@ export default function App() {
       const now = Date.now();
       if (now - lastExitGuardRef.current > 3000) {
         lastExitGuardRef.current = now;
-        showToast('Tap Home again to exit the live editor');
+        showToast('Tap again to exit');
         return;
       }
       lastExitGuardRef.current = 0;
@@ -3425,7 +4615,7 @@ export default function App() {
     (shapeId: string) => {
       const target = project.shapes.find((s) => s.id === shapeId);
       if (!target || scenes.length < 2) {
-        showToast('Add a second scene first to copy shapes across scenes');
+        showToast('Add another scene first');
         return;
       }
       const curIdx = scenes.findIndex((sc) => sc.id === activeSceneId);
@@ -3440,7 +4630,7 @@ export default function App() {
           sc.id === nextScene.id ? { ...sc, shapes: [...sc.shapes, clone] } : sc,
         ),
       }));
-      showToast(`Copied "${target.name}" to ${nextScene.name}`);
+      showToast(`Copied to ${nextScene.name}`);
     },
     [activeSceneId, commitProject, project.shapes, scenes, showToast],
   );
@@ -3461,7 +4651,7 @@ export default function App() {
     }));
     setEditKeystonePins(true);
     if (outputViewMode === 'editor') setOutputViewMode('split');
-    showToast('Auto-snapped starter frame corners — fine tune pins as needed');
+    showToast('Frame snapped');
   }, [commitProject, outputViewMode, showToast]);
 
   const handleUpdateShapeMeshWarp = useCallback(
@@ -3508,12 +4698,149 @@ export default function App() {
     if (list.length >= 2) {
       const diffs = list.slice(1).map((t, i) => t - list[i]);
       const avgMs = diffs.reduce((a, b) => a + b, 0) / diffs.length;
-      const bpm = Math.max(40, Math.min(220, Math.round(60000 / avgMs)));
-      setTapBpm(bpm);
-      setPlaylistSettings((prev) => ({ ...prev, globalSpeed: +(bpm / 120).toFixed(2) }));
-      showToast(`Tempo: ${bpm} BPM`);
+      const nextBpm = Math.max(40, Math.min(220, Math.round(60000 / avgMs)));
+      setTapBpm(nextBpm);
+      setBpm(nextBpm);
+      setPlaylistSettings((prev) => ({ ...prev, globalSpeed: +(nextBpm / 120).toFixed(2) }));
+      showToast(`${nextBpm} BPM`);
     }
   }, [showToast]);
+
+  const handlePanicReset = useCallback(() => {
+    setPlaylistSettings((prev) => {
+      const clearedRoutes: Record<string, { sceneId: string; blackout?: boolean }> = {};
+      if (prev.projectorRoutes) {
+        Object.entries(prev.projectorRoutes).forEach(([k, v]) => {
+          clearedRoutes[k] = { ...v, blackout: false };
+        });
+      }
+      return {
+        ...prev,
+        masterBlackout: false,
+        strobeActive: false,
+        whiteoutActive: false,
+        globalSpeed: 1.0,
+        countdownTargetAt: null,
+        projectorRoutes: clearedRoutes,
+      };
+    });
+    if (projectRef.current.shapes.some((s) => s.solo || s.muted)) {
+      commitProject(
+        (prev) => ({
+          ...prev,
+          shapes: prev.shapes.map((s) => ({ ...s, solo: false, muted: false })),
+        }),
+        true,
+      );
+    }
+    showToast('Panic reset');
+  }, [commitProject, showToast]);
+
+  // Auto-BPM sync from live audio detector
+  useEffect(() => {
+    if (IS_PROJECTOR_FEED_MODE || IS_REMOTE_CONTROL_MODE) return;
+    if (audioSettings.autoBpmSync && audio.detectedBpm && audio.detectedBpm !== bpm) {
+      setBpm(audio.detectedBpm);
+    }
+  }, [audio.detectedBpm, audioSettings.autoBpmSync, bpm]);
+
+  // Auto-Blackout countdown scheduler
+  useEffect(() => {
+    if (IS_PROJECTOR_FEED_MODE || IS_REMOTE_CONTROL_MODE) return;
+    const targetAt = playlistSettings.countdownTargetAt;
+    if (!targetAt) return;
+    const timer = window.setInterval(() => {
+      if (Date.now() >= targetAt) {
+        setPlaylistSettings((prev) => ({
+          ...prev,
+          masterBlackout: true,
+          countdownTargetAt: null,
+        }));
+        showToast('Auto blackout');
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [playlistSettings.countdownTargetAt, showToast]);
+
+  // Opt-in Stage Health Mini-Strip FPS counter
+  useEffect(() => {
+    if (
+      IS_PROJECTOR_FEED_MODE ||
+      IS_REMOTE_CONTROL_MODE ||
+      isPresenting ||
+      !playlistSettings.stageHealthVisible
+    ) {
+      return;
+    }
+    let rafId = 0;
+    let frames = 0;
+    let lastSample = performance.now();
+    const tick = (now: number) => {
+      frames += 1;
+      if (now - lastSample >= 700) {
+        setStageFps(Math.max(1, Math.round((frames * 1000) / (now - lastSample))));
+        frames = 0;
+        lastSample = now;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPresenting, playlistSettings.stageHealthVisible]);
+
+  // Wire live REMOTE_ACTION handler (QR Phone Remote over WebSocket or BroadcastChannel)
+  remoteActionHandlerRef.current = (msg) => {
+    const action = typeof msg.action === 'string' ? msg.action : '';
+    if (action === 'REQUEST_STATE') {
+      const payload = {
+        type: 'REMOTE_ACTION',
+        action: 'REMOTE_STATE',
+        state: {
+          scenes: scenes.map((s) => ({
+            id: s.id,
+            name: s.name,
+            cueNote: playlistSettings.cueNotes?.[s.id],
+          })),
+          activeSceneId,
+          bpm: tapBpm ?? bpm,
+          playlistSettings,
+        },
+      };
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify(payload));
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        syncChannelRef.current?.postMessage(payload);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (action === 'SELECT_SCENE' && typeof msg.sceneId === 'string') {
+      handleSelectScene(msg.sceneId);
+    } else if (action === 'STROBE_SET') {
+      setPlaylistSettings((p) => ({ ...p, strobeActive: Boolean(msg.value) }));
+    } else if (action === 'WHITEOUT_SET') {
+      setPlaylistSettings((p) => ({ ...p, whiteoutActive: Boolean(msg.value) }));
+    } else if (action === 'TOGGLE_BLACKOUT') {
+      setPlaylistSettings((p) => ({ ...p, masterBlackout: !p.masterBlackout }));
+    } else if (action === 'TOGGLE_LOCK') {
+      setPlaylistSettings((p) => ({ ...p, showLocked: !p.showLocked }));
+    } else if (action === 'TAP_TEMPO') {
+      handleTapTempo();
+    } else if (action === 'SET_SPEED' && typeof msg.value === 'number') {
+      setPlaylistSettings((p) => ({
+        ...p,
+        globalSpeed: clampFinite(msg.value as number, 0, 3, 1),
+      }));
+    } else if (action === 'PANIC_RESET') {
+      handlePanicReset();
+    }
+  };
 
   const handleRestoreAutoSave = useCallback(() => {
     void (async () => {
@@ -3522,18 +4849,18 @@ export default function App() {
         if (idbSnap) {
           setProject(normalizeProject(idbSnap.data));
           setLastAutoSaveAt(idbSnap.savedAt);
-          showToast(`Restored auto-save from ${new Date(idbSnap.savedAt).toLocaleTimeString()}`);
+          showToast('Auto-save restored');
           return;
         }
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
-          showToast('No auto-save snapshot found');
+          showToast('No auto-save');
           return;
         }
         setProject(normalizeProject(JSON.parse(raw) as Partial<ProjectData>));
-        showToast('Restored latest auto-save snapshot');
+        showToast('Auto-save restored');
       } catch {
-        showToast('Could not restore snapshot');
+        showToast('Restore failed');
       }
     })();
   }, [showToast]);
@@ -3552,9 +4879,9 @@ export default function App() {
           : `${nextStats.count} cached item${nextStats.count === 1 ? '' : 's'} · ${formatBytes(nextStats.totalBytes)} on device`,
       );
       if (result.removedCount > 0) {
-        showToast(`Cleaned ${result.removedCount} unused item${result.removedCount === 1 ? '' : 's'} (${formatBytes(result.freedBytes)})`);
+        showToast(`Cleaned ${result.removedCount} item${result.removedCount === 1 ? '' : 's'}`);
       } else {
-        showToast('All cached media is in use');
+        showToast('No unused media');
       }
     })();
   }, [project, recentProjects, showToast]);
@@ -3562,7 +4889,52 @@ export default function App() {
   const handleMidiTrigger = useCallback(
     (binding: MidiBinding) => {
       if (binding.action === 'blackout') {
-        setPlaylistSettings((p) => ({ ...p, masterBlackout: !p.masterBlackout }));
+        setPlaylistSettings((p) => {
+          const next = !p.masterBlackout;
+          showToast(next ? 'Blackout on' : 'Blackout off');
+          return { ...p, masterBlackout: next };
+        });
+      } else if (binding.action === 'strobe') {
+        setPlaylistSettings((p) => {
+          const next = !p.strobeActive;
+          showToast(next ? 'Strobe on' : 'Strobe off');
+          return { ...p, strobeActive: next };
+        });
+      } else if (binding.action === 'whiteout') {
+        setPlaylistSettings((p) => {
+          const next = !p.whiteoutActive;
+          showToast(next ? 'Whiteout on' : 'Whiteout off');
+          return { ...p, whiteoutActive: next };
+        });
+      } else if (binding.action === 'show_lock') {
+        setPlaylistSettings((p) => {
+          const next = !p.showLocked;
+          showToast(next ? 'Stage locked' : 'Stage unlocked');
+          return { ...p, showLocked: next };
+        });
+      } else if (binding.action === 'panic') {
+        handlePanicReset();
+      } else if (binding.action === 'tap_tempo') {
+        handleTapTempo();
+      } else if (binding.action === 'snapshot') {
+        if (snapshotFnRef.current) {
+          snapshotFnRef.current();
+          showToast('Snapshot saved');
+        }
+      } else if (binding.action === 'speed_up') {
+        setPlaylistSettings((p) => ({
+          ...p,
+          globalSpeed: Math.min(3, +((p.globalSpeed ?? 1) + 0.2).toFixed(2)),
+        }));
+      } else if (binding.action === 'speed_down') {
+        setPlaylistSettings((p) => ({
+          ...p,
+          globalSpeed: Math.max(0.2, +((p.globalSpeed ?? 1) - 0.2).toFixed(2)),
+        }));
+      } else if (binding.action === 'undo') {
+        handleUndo();
+      } else if (binding.action === 'redo') {
+        handleRedo();
       } else if (binding.action === 'next_scene' && scenes.length > 0) {
         const idx = scenes.findIndex((s) => s.id === activeSceneId);
         handleSelectScene(scenes[(idx + 1) % scenes.length].id);
@@ -3573,7 +4945,7 @@ export default function App() {
         setStudioMode((m) => (m === 'fit' ? 'play' : 'fit'));
       }
     },
-    [activeSceneId, handleSelectScene, scenes],
+    [activeSceneId, handlePanicReset, handleRedo, handleSelectScene, handleTapTempo, handleUndo, scenes, showToast],
   );
 
   const midi = useMidi({ bindings: midiBindings, onTrigger: handleMidiTrigger });
@@ -3595,9 +4967,8 @@ export default function App() {
       setToolMode('move');
       setOutputViewMode('editor');
       setIsPresenting(false);
-      setActiveWorkspace('studio');
       setCurrentScreen('editor');
-      showToast(`Loaded template: ${tplProject.name}`);
+      showToast(`Loaded ${tplProject.name}`);
     },
     [showToast, stopCamera, stopLiveVideoIfActive],
   );
@@ -3654,7 +5025,7 @@ export default function App() {
     a.download = 'lumenmap-projects-backup.json';
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Exported project backup archive');
+    showToast('Backup exported');
   }, [recentProjects, showToast]);
 
   const handleImportArchive = useCallback(
@@ -3665,29 +5036,6 @@ export default function App() {
     [showToast],
   );
 
-  // Export Godot 4.7 project ZIP
-  const handleExportGodotZip = useCallback(async () => {
-    setExportingZip(true);
-    try {
-      const zip = new JSZip();
-      for (const file of GODOT_PROJECT_FILES) {
-        zip.file(file.path, file.content);
-      }
-      zip.file('user_scene.json', JSON.stringify(project, null, 2));
-      const blob = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'LumenMap_Godot47_Project.zip';
-      a.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast('Downloaded LumenMap_Godot47_Project.zip');
-    } catch {
-      showToast('ZIP export failed — please retry');
-    } finally {
-      setExportingZip(false);
-    }
-  }, [project, showToast]);
 
   const handleResetScene = useCallback(() => {
     stopCamera();
@@ -3705,7 +5053,7 @@ export default function App() {
     setMultiSelectedIds([]);
     setToolMode('move');
     setEditKeystonePins(false);
-    showToast('Cleared scene — tap + to add a shape');
+    showToast('Scene cleared');
   }, [settings.undoLimit, showToast, stopCamera, stopLiveVideoIfActive]);
 
   const handleToggleToolMode = useCallback(() => {
@@ -3714,7 +5062,7 @@ export default function App() {
       if (next === 'warp') {
         setEditKeystonePins(true);
         if (outputViewMode === 'editor') setOutputViewMode('split');
-        showToast('Warp mode: drag the 4 corner pins onto your wall');
+        showToast('Warp mode');
       } else {
         setEditKeystonePins(false);
       }
@@ -3736,7 +5084,6 @@ export default function App() {
     if (ret) {
       blackoutReturnRef.current = null;
       setCurrentScreen(ret.screen);
-      setActiveWorkspace(ret.workspace);
       setOutputViewMode(ret.outputViewMode);
     }
   }, []);
@@ -3758,7 +5105,6 @@ export default function App() {
     } else {
       setIsPresenting(true);
       setFullscreenFailed(false);
-      setActiveWorkspace('studio');
       setConnectModalOpen(false);
       const reqFs = document.documentElement.requestFullscreen;
       if (typeof reqFs === 'function') {
@@ -3771,13 +5117,13 @@ export default function App() {
             wasFullscreenRef.current = false;
             setFullscreenFailed(true);
             setIsFullscreenActive(false);
-            showToast('Fullscreen blocked — filled window (Esc or Exit to leave)');
+            showToast('Windowed fullscreen');
           });
       } else {
         wasFullscreenRef.current = false;
         setFullscreenFailed(true);
         setIsFullscreenActive(false);
-        showToast('Fullscreen unavailable — filled window (Esc or Exit to leave)');
+        showToast('Windowed fullscreen');
       }
     }
   }, [exitPresentation, isPresenting, showToast]);
@@ -3836,19 +5182,31 @@ export default function App() {
       }
       if (inInput) return;
 
+      const pressedLower = e.key.toLowerCase();
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && currentScreen === 'editor') {
+        const matchedBinding = midiBindings.find(
+          (b) => b.key && b.key.toLowerCase() === pressedLower,
+        );
+        if (matchedBinding) {
+          e.preventDefault();
+          handleMidiTrigger(matchedBinding);
+          return;
+        }
+      }
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (currentScreen === 'editor' && selectedShapeId && activeWorkspace === 'studio' && !isPresenting) {
+        if (currentScreen === 'editor' && selectedShapeId && !isPresenting) {
           e.preventDefault();
           handleDeleteShape(selectedShapeId);
         }
-      } else if (e.key.toLowerCase() === 'f') {
+      } else if (pressedLower === 'f') {
         if (currentScreen === 'editor') { e.preventDefault(); togglePresent(); }
-      } else if (e.key.toLowerCase() === (settings.blackoutHotkey ?? 'b').toLowerCase()) {
+      } else if (pressedLower === (settings.blackoutHotkey ?? 'b').toLowerCase()) {
         if (currentScreen === 'editor') {
           e.preventDefault();
           setPlaylistSettings((prev) => {
             const next = !prev.masterBlackout;
-            showToast(next ? 'Master Blackout ON' : 'Output resumed');
+            showToast(next ? 'Blackout on' : 'Blackout off');
             return { ...prev, masterBlackout: next };
           });
         }
@@ -3866,7 +5224,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeWorkspace, connectModalOpen, currentScreen, handleDeleteShape, handleRedo, handleSelectScene, handleUndo, isPresenting, libraryOpen, outputViewMode, scenes, selectedShapeId, settings.blackoutHotkey, settingsOpen, showDeckOpen, showToast, studioMode, togglePresent, visualModalOpen]);
+  }, [connectModalOpen, currentScreen, handleDeleteShape, handleMidiTrigger, handleRedo, handleSelectScene, handleUndo, isPresenting, libraryOpen, midiBindings, outputViewMode, scenes, selectedShapeId, settings.blackoutHotkey, settingsOpen, showDeckOpen, showToast, studioMode, togglePresent, visualModalOpen]);
 
   // Android hardware Back button & background/resume lifecycle handling (Capacitor)
   const androidBackHandlerRef = useRef<() => void>(() => {});
@@ -3892,7 +5250,7 @@ export default function App() {
         void CapApp.exitApp().catch(() => {});
       } else {
         lastBackExitRef.current = now;
-        showToast('Press Back again to exit LumenMap');
+        showToast('Press back to exit');
       }
     }
   };
@@ -3957,7 +5315,9 @@ export default function App() {
     enableWebSocket: false,
     onPacket: applyReceiverSyncPacket,
     onAudioFrame: (frame) => {
-      remoteAudioLevelsRef.current = frame as AudioLevels;
+      if (frame && typeof frame === 'object') {
+        applyRemoteAudioFrame(frame as SyncedAudioFrame);
+      }
     },
     onVideoClock: (clocks) => {
       remoteVideoClocksRef.current = { ...remoteVideoClocksRef.current, ...clocks };
@@ -3971,6 +5331,10 @@ export default function App() {
       }
     },
   });
+
+  if (IS_REMOTE_CONTROL_MODE) {
+    return <RemoteControlView roomId={wsRoomId} serverUrl={wsServerUrl} />;
+  }
 
   if (IS_PROJECTOR_FEED_MODE) {
     if (remoteDisconnected) {
@@ -3999,6 +5363,16 @@ export default function App() {
       );
     }
 
+    const receiverRoute = playlistSettings.projectorRoutes?.[RECEIVER_SCREEN_ID];
+    const routedScene =
+      receiverRoute?.sceneId && receiverRoute.sceneId !== 'follow'
+        ? (project.scenes ?? []).find((sc) => sc.id === receiverRoute.sceneId)
+        : undefined;
+    const receiverShapes = routedScene ? routedScene.shapes : project.shapes;
+    const receiverPlaylist = receiverRoute?.blackout
+      ? { ...playlistSettings, masterBlackout: true }
+      : playlistSettings;
+
     const effectiveSyncStatus =
       wsStatus === 'connected' || projectorSync.status === 'connected'
         ? 'Connected'
@@ -4007,7 +5381,7 @@ export default function App() {
           : wsStatus === 'error' || projectorSync.status === 'offline'
             ? 'Offline'
             : 'Idle';
-    const showWaitingOverlay = !projectorSync.hasState && project.shapes.length === 0;
+    const showWaitingOverlay = !projectorSync.hasState && receiverShapes.length === 0;
 
     return (
       <div
@@ -4019,7 +5393,7 @@ export default function App() {
         className="relative h-screen w-screen overflow-hidden bg-black"
       >
         <ProjectionStage
-          shapes={project.shapes}
+          shapes={receiverShapes}
           selectedShapeId={null}
           projector={project.projector}
           keystone={project.keystone}
@@ -4035,7 +5409,7 @@ export default function App() {
           liveVideoStream={liveVideoStream}
           audioLevelsRef={remoteAudioLevelsRef}
           audioSettings={audioSettings}
-          playlistSettings={playlistSettings}
+          playlistSettings={receiverPlaylist}
           sceneFadeOpacity={sceneFadeOpacity}
           lfoChannels={lfoChannels}
           bpm={bpm}
@@ -4050,16 +5424,27 @@ export default function App() {
         {showWaitingOverlay && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute inset-0 z-40 flex items-center justify-center bg-[#0d0b15]/95 p-6 text-center backdrop-blur-sm"
+            style={{ backgroundColor: settings.standbyScreen?.bgColor || '#0d0b15' }}
+            className="absolute inset-0 z-40 flex items-center justify-center p-6 text-center backdrop-blur-sm"
           >
-            <div className="w-full max-w-sm space-y-4 rounded-2xl border border-white/10 bg-[#161424] p-6 shadow-2xl">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-[#9d7bfa]/40 bg-[#9d7bfa]/15 text-[#9d7bfa]">
+            <div className="w-full max-w-sm space-y-4 rounded-2xl border border-white/10 bg-[#161424]/90 p-6 shadow-2xl">
+              <div
+                style={{
+                  borderColor: `${settings.standbyScreen?.accentColor || '#9d7bfa'}66`,
+                  backgroundColor: `${settings.standbyScreen?.accentColor || '#9d7bfa'}26`,
+                  color: settings.standbyScreen?.accentColor || '#9d7bfa',
+                }}
+                className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border"
+              >
                 <Monitor className="h-5 w-5" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-base font-semibold text-white">Waiting for room state</h2>
+                <h2 className="text-base font-semibold text-white">
+                  {settings.standbyScreen?.title || 'Waiting for room state'}
+                </h2>
                 <p className="text-xs leading-relaxed text-zinc-400">
-                  Open LumenMap on your studio controller to start streaming mapped shapes to this projector.
+                  {settings.standbyScreen?.subtitle ||
+                    'Open LumenMap on your studio controller to start streaming mapped shapes to this projector.'}
                 </p>
               </div>
 
@@ -4147,6 +5532,7 @@ export default function App() {
 
       {currentScreen === 'home' ? (
         <HomeScreen
+          settings={settings}
           projectorConnected={projectorConnected}
           wiredConnected={wiredConnected}
           wirelessConnected={wirelessConnected}
@@ -4161,11 +5547,6 @@ export default function App() {
           onDeleteRecentProject={handleDeleteRecentProject}
           onImportProjectJson={() => fileLoadInputRef.current?.click()}
           onOpenConnectProjector={handleOpenConnectModal}
-          onOpenGodotBlueprint={() => {
-            setActiveWorkspace('godot');
-            setCurrentScreen('editor');
-          }}
-          onExportGodotZip={handleExportGodotZip}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenLibrary={() => setLibraryOpen(true)}
           onResumeProject={() => setSavedProjectsOpen(true)}
@@ -4174,8 +5555,6 @@ export default function App() {
         <>
           {!isPresenting && (
             <TopBar
-              activeWorkspace={activeWorkspace}
-              onChangeWorkspace={setActiveWorkspace}
               studioMode={studioMode}
               onToggleStudioMode={() => {
                 setStudioMode((prev) => (prev === 'fit' ? 'play' : 'fit'));
@@ -4199,7 +5578,6 @@ export default function App() {
               onOpenConnectProjector={() => handleOpenConnectModal('overview')}
               onSaveJson={handleSaveJson}
               onLoadJson={() => fileLoadInputRef.current?.click()}
-              onExportGodotZip={handleExportGodotZip}
               onResetScene={handleResetScene}
               onGoHome={handleGoHome}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -4207,24 +5585,43 @@ export default function App() {
               onOpenShowDeck={() => setShowDeckOpen(true)}
               onOpenReactive={() => setReactiveOpen(true)}
               onOpenTimeline={() => setTimelineOpen(true)}
+              onOpenSceneTools={() => setSceneToolsOpen(true)}
+              audioReactiveEnabled={audioSettings.enabled}
+              audioLevelsRef={audio.levelsRef}
+              beatSyncInterval={beatSyncInterval}
+              onChangeBeatSyncInterval={handleChangeBeatSyncInterval}
+              queuedSceneId={queuedSceneId}
+              onToggleAudioReactive={() => {
+                const nextEnabled = !audioSettings.enabled;
+                setAudioSettings((prev) => ({ ...prev, enabled: nextEnabled }));
+                showToast(nextEnabled ? 'Reactive on' : 'Reactive off');
+              }}
               onOpenMappingBackground={() => {
-                setActiveWorkspace('studio');
                 setStudioMode('fit');
                 setBackgroundDrawerOpen(true);
+              }}
+              onToggleSplitPreview={() => {
+                setCurrentScreen('editor');
+                if (outputViewMode === 'split') {
+                  setOutputViewMode('editor');
+                  showToast('Split off');
+                } else {
+                  setOutputViewMode('split');
+                  setEditKeystonePins(false);
+                  setToolMode('move');
+                  showToast('Split on');
+                }
               }}
               onAnyMenuOpenChange={setTopMenuOpen}
             />
           )}
 
           <main className="relative flex min-h-0 flex-1 overflow-hidden">
-            {activeWorkspace === 'godot' && !isPresenting ? (
-              <GodotBlueprintView
-                project={project}
-                onExportZip={handleExportGodotZip}
-                exporting={exportingZip}
-              />
-            ) : (
-              <div className="relative flex min-w-0 flex-1 overflow-hidden">
+            <div
+              className={`relative flex min-w-0 flex-1 overflow-hidden ${
+                settings.leftHandedMode && !settings.inspectorFloating ? 'lg:flex-row-reverse' : ''
+              }`}
+            >
                 <div
                   ref={stageBoxRef}
                   className="relative min-w-0 flex-1 overflow-hidden overscroll-none touch-none"
@@ -4232,6 +5629,7 @@ export default function App() {
                   {(() => {
                     const directMappingActive =
                       !isPresenting &&
+                      !playlistSettings.showLocked &&
                       (outputViewMode === 'editor' || outputViewMode === 'split') &&
                       studioMode === 'fit' &&
                       !editKeystonePins &&
@@ -4266,7 +5664,8 @@ export default function App() {
                       libraryOpen ||
                       showDeckOpen ||
                       reactiveOpen ||
-                      timelineOpen;
+                      timelineOpen ||
+                      sceneToolsOpen;
                     const anyEditorOverlayOpen =
                       topMenuOpen ||
                       addSheetOpen ||
@@ -4297,7 +5696,7 @@ export default function App() {
                           }`}
                         >
                         <ProjectionStage
-                          shapes={project.shapes}
+                          shapes={renderedStageShapes}
                           selectedShapeId={
                             toolMode === 'warp' || studioMode === 'play' || activeBuilder !== 'none'
                               ? null
@@ -4320,11 +5719,21 @@ export default function App() {
                           isPresenting={isPresenting}
                           editKeystonePins={editKeystonePins}
                           liveVideoStream={liveVideoStream}
+                          cameraStream={cameraStream}
                           audioLevelsRef={audio.levelsRef}
                           audioSettings={audioSettings}
                           playlistSettings={playlistSettings}
-                          sceneFadeOpacity={sceneFadeOpacity}
+                          sceneFadeOpacity={effectiveSceneFadeOpacity}
                           showMapChecker={showMapChecker && studioMode === 'fit'}
+                          bgKeyChecker={bgKeyChecker && studioMode === 'fit'}
+                          timelineWipe={
+                            timelineOverrides?.wipeDir
+                              ? {
+                                  dir: timelineOverrides.wipeDir,
+                                  progress: timelineOverrides.wipeProgress ?? 1,
+                                }
+                              : null
+                          }
                           directMappingActive={directMappingActive}
                           hideEmptyState={activeBuilder !== 'none'}
                           lfoChannels={lfoChannels}
@@ -4336,6 +5745,7 @@ export default function App() {
                           secondaryOrientation={secondaryOrientation}
                           hideSplitDivider={anyEditorOverlayOpen}
                           autoHideSplitEditorBar={outputViewMode === 'split' && splitPreviewEditorBar === 'auto_hide'}
+                          bottomDockHidden={bottomDockHidden}
                           editorViewZoom={
                             !isPresenting &&
                             studioMode === 'fit' &&
@@ -4351,7 +5761,7 @@ export default function App() {
                           onKeystoneChange={handleKeystoneCorners}
                           onClearTestPattern={() => {
                             handleUpdateKeystone({ testPattern: 'none', showTestGrid: false });
-                            showToast('Calibration pattern cleared');
+                            showToast('Pattern cleared');
                           }}
                           onUpdateShapeMeshWarp={handleUpdateShapeMeshWarp}
                           onRegisterSnapshot={(fn) => {
@@ -4387,6 +5797,7 @@ export default function App() {
                               setToolMode('move');
                             }}
                             onChangeKeystonePackPos={(pos) => handleUpdateSettings({ keystonePackPos: pos })}
+                            editorBottomClearance={directMappingActive ? 156 : 16}
                           />
                         )}
 
@@ -4417,10 +5828,28 @@ export default function App() {
                             onBatchDeleteShapes={handleBatchDeleteShapes}
                             onOpenAddSheet={() => setAddSheetOpen(true)}
                             onOpenSelectVisual={() => setVisualModalOpen(true)}
+                            onOpenBgRemover={(sh) =>
+                              setPngRemoverState({
+                                mode: 'edit',
+                                shapeId: sh.id,
+                                initialImageUrl:
+                                  (sh.visualSource === 'image' || sh.type === 'png') && sh.mediaDataUrl
+                                    ? sh.mediaDataUrl
+                                    : undefined,
+                                initialFileName:
+                                  (sh.visualSource === 'image' || sh.type === 'png') && sh.mediaDataUrl
+                                    ? sh.mediaFileName
+                                    : undefined,
+                              })
+                            }
+                            bgKeyChecker={bgKeyChecker}
+                            onToggleBgKeyChecker={() => setBgKeyChecker((v) => !v)}
                             onOpenInspector={() => setMobileInspectorOpen(true)}
                             hideBottomDock={backgroundDrawerOpen}
                             isSplitMode={outputViewMode === 'split'}
                             autoHideDock={outputViewMode === 'split' && splitPreviewEditorBar === 'auto_hide'}
+                            bottomDockHidden={bottomDockHidden}
+                            onToggleBottomDockHidden={handleToggleBottomDockHidden}
                             boundsClassName={splitBoundsClass}
                             boundsStyle={splitBoundsStyle}
                           />
@@ -4446,7 +5875,7 @@ export default function App() {
 
                               return (
                                 <div
-                                  style={{ bottom: `calc(${playDockHeightVh}vh + 80px)` }}
+                                  style={{ bottom: 'var(--lumen-play-dock-h, 148px)' }}
                                   className={`pointer-events-none absolute top-0 z-20 flex items-center justify-center overflow-hidden bg-[#090810] ${
                                     playPreviewLayout === 'split'
                                       ? 'right-0 w-1/2 border-l border-white/15'
@@ -4533,8 +5962,10 @@ export default function App() {
 
                             {/* 3 Stacked Floating Preview Layout Buttons */}
                             <div
-                              style={{ bottom: `calc(${playDockHeightVh}vh + 92px)` }}
-                              className="pointer-events-auto absolute right-3 z-30 flex flex-col gap-1.5 rounded-2xl border border-white/10 bg-[#161424]/85 p-1 backdrop-blur-md"
+                              style={{ bottom: 'calc(var(--lumen-play-dock-h, 148px) + 12px)' }}
+                              className={`pointer-events-auto absolute z-30 flex flex-col gap-1.5 rounded-2xl border border-white/10 bg-[#161424]/85 p-1 backdrop-blur-md ${
+                                settings.leftHandedMode ? 'left-3' : 'right-3'
+                              }`}
                             >
                               {(
                                 [
@@ -4551,7 +5982,7 @@ export default function App() {
                                     title={label}
                                     aria-label={label}
                                     onClick={() => setPlayPreviewLayout(id)}
-                                    className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                                       active
                                         ? 'bg-[#8B7CF6] text-white shadow'
                                         : 'text-[#9E99B8] hover:bg-white/10 hover:text-white'
@@ -4583,6 +6014,24 @@ export default function App() {
                               onDeleteShape={handleDeleteShape}
                               onReorderShape={handleReorderShape}
                               onOpenSelectVisual={() => setVisualModalOpen(true)}
+                              visualSlots={activeSceneVisualSlots}
+                              activeVisualSlotId={activeVisualSlotId}
+                              onSelectVisualSlot={(slotId) => {
+                                setActiveVisualSlotId(slotId);
+                                const slot = activeSceneVisualSlots.find((s) => s.id === slotId);
+                                if (slot && slot.shapeIds.length > 0) {
+                                  setSelectedShapeId(slot.shapeIds[0]);
+                                }
+                              }}
+                              onAddVisualSlot={handleAddVisualSlot}
+                              onToggleVisualSlotFullProjector={handleToggleVisualSlotFullProjector}
+                              onToggleVisualSlotShape={handleToggleVisualSlotShape}
+                              onAssignVisualSlotAll={handleAssignVisualSlotAll}
+                              onClearVisualSlot={handleClearVisualSlot}
+                              onDuplicateVisualSlot={handleDuplicateVisualSlot}
+                              onDeleteVisualSlot={handleDeleteVisualSlot}
+                              onToggleVisualSlotHidden={handleToggleVisualSlotHidden}
+                              onReorderVisualSlot={handleReorderVisualSlot}
                             />
                           </>
                         )}
@@ -4598,7 +6047,7 @@ export default function App() {
                             onCycleMappingStyle={handleCycleMappingStyle}
                             onCancel={() => setActiveBuilder('none')}
                             onConfirm={(faces) =>
-                              handleConfirmMultipleShapes(faces, 'Split cube into 3 mapped faces')
+                              handleConfirmMultipleShapes(faces, 'Added cube')
                             }
                           />
                         )}
@@ -4614,7 +6063,7 @@ export default function App() {
                             onCycleMappingStyle={handleCycleMappingStyle}
                             onCancel={() => setActiveBuilder('none')}
                             onConfirm={(faces) =>
-                              handleConfirmMultipleShapes(faces, 'Split box into 5 mapped wall faces')
+                              handleConfirmMultipleShapes(faces, 'Added box')
                             }
                           />
                         )}
@@ -4625,6 +6074,18 @@ export default function App() {
                             isOpen={addSheetOpen}
                             onToggleAddSheet={() => setAddSheetOpen((v) => !v)}
                             onAddShape={handleAddShape}
+                            onAddParametricShape={handleAddParametricShape}
+                            onAddQuickRig={handleAddQuickRig}
+                            currentShapes={project.shapes}
+                            selectedShapes={project.shapes.filter(
+                              (s) => s.id === selectedShapeId || multiSelectedIds.includes(s.id),
+                            )}
+                            customQuickLayouts={customQuickLayouts}
+                            hiddenBuiltInRigs={hiddenBuiltInRigs}
+                            onSaveCustomQuickLayouts={handleSaveCustomQuickLayouts}
+                            onSaveHiddenBuiltInRigs={handleSaveHiddenBuiltInRigs}
+                            onApplyQuickLayout={handleApplyQuickLayout}
+                            onNotify={showToast}
                             onOpenMappingBackground={() => {
                               setBackgroundDrawerOpen(true);
                             }}
@@ -4640,13 +6101,17 @@ export default function App() {
                             onToggleTestGrid={() => {
                               const next = !project.keystone.showTestGrid;
                               handleUpdateKeystone({ showTestGrid: next, testPattern: next ? 'grid' : 'none' });
-                              showToast(next ? 'Alignment test grid active' : 'Test grid cleared');
+                              showToast(next ? 'Grid on' : 'Grid off');
                             }}
                             testPattern={project.keystone.testPattern ?? 'none'}
                             onChangeTestPattern={(pat: TestPatternMode) => {
                               handleUpdateKeystone({ testPattern: pat, showTestGrid: pat === 'grid' });
-                              showToast(pat === 'none' ? 'Calibration pattern cleared' : `Calibration pattern: ${pat.replace(/_/g, ' ')}`);
+                              showToast(pat === 'none' ? 'Pattern cleared' : `Pattern: ${pat.replace(/_/g, ' ')}`);
                             }}
+                            leftHandedMode={Boolean(settings.leftHandedMode)}
+                            oneHandedMode={Boolean(settings.oneHandedMode)}
+                            visualsLabel={settings.buttonLabels?.visuals}
+                            addShapeLabel={settings.buttonLabels?.addShape}
                           />
                         )}
 
@@ -4656,6 +6121,8 @@ export default function App() {
                           background={project.background}
                           cameraActive={cameraActive}
                           cameraError={cameraError}
+                          cameraFacingMode={cameraFacingMode}
+                          onChangeCameraFacingMode={handleChangeCameraFacingMode}
                           onUpdateBackground={handleUpdateBackground}
                           onStartCamera={startCamera}
                           onStopCamera={stopCamera}
@@ -4685,65 +6152,168 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Desktop Dockable Right Inspector Panel */}
-                {!isPresenting && !isTouchLayout && (
-                  <div className="hidden h-full lg:flex">
-                    <InspectorPanel
-                      shapes={project.shapes}
-                      selectedShapeId={selectedShapeId}
-                      searchQuery=""
-                      projector={project.projector}
-                      keystone={project.keystone}
-                      background={project.background}
-                      editKeystonePins={editKeystonePins}
-                      cameraActive={cameraActive}
-                      cameraError={cameraError}
-                      enableMaskMode={settings.enableMaskMode}
-                      onOpenSelectVisual={() => setVisualModalOpen(true)}
-                      onSelectShape={setSelectedShapeId}
-                      onUpdateShape={handleUpdateShape}
-                      onDuplicateShape={handleDuplicateShape}
-                      onDeleteShape={handleDeleteShape}
-                      onReorderShape={handleReorderShape}
-                      onUpdateProjector={handleUpdateProjector}
-                      onUpdateKeystone={handleUpdateKeystone}
-                      onResetKeystone={handleResetKeystone}
-                      onToggleEditKeystonePins={() => setEditKeystonePins((v) => !v)}
-                      onUpdateBackground={handleUpdateBackground}
-                      onStartCamera={startCamera}
-                      onStopCamera={stopCamera}
-                      onFreezeCamera={freezeCamera}
-                      onResumeCamera={resumeCamera}
-                      audioSettings={audioSettings}
-                      audioActive={audio.active}
-                      audioSource={audio.source}
-                      audioFileName={audio.fileName}
-                      audioError={audio.error}
-                      onUpdateAudioSettings={(patch) =>
-                        setAudioSettings((prev) => ({ ...prev, ...patch }))
-                      }
-                      onStartAudioMic={audio.startMic}
-                      onStartAudioFile={audio.startFile}
-                      onStopAudio={audio.stop}
-                      playlistSettings={playlistSettings}
-                      onUpdatePlaylistSettings={(patch) =>
-                        setPlaylistSettings((prev) => ({ ...prev, ...patch }))
-                      }
-                      onCopyShapeToNextScene={handleCopyShapeToNextScene}
-                      onAutoDetectCorners={handleAutoDetectCorners}
-                      effectPacks={effectPacks}
-                      onSaveEffectPack={handleSaveEffectPack}
-                      onApplyEffectPack={handleApplyEffectPack}
-                      panelSizePct={inspectorSizePct}
-                      onChangePanelSizePct={setInspectorSizePct}
-                    />
-                  </div>
-                )}
+                {/* Desktop Dockable or Floating Draggable & Resizable Inspector Panel */}
+                {!isPresenting && !isTouchLayout && (() => {
+                  const isFloating = Boolean(settings.inspectorFloating);
+                  const pos = settings.floatingInspectorPos ?? { x: 24, y: 72 };
+                  const rawSize = settings.floatingInspectorSize ?? { w: 340, h: 520 };
+                  const measuredHeader =
+                    typeof document !== 'undefined'
+                      ? parseInt(getComputedStyle(document.documentElement).getPropertyValue('--lumen-header-h') || '58', 10) || 58
+                      : 58;
+                  const minY = measuredHeader + 8;
+                  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+                  const effW = Math.min(rawSize.w, Math.max(270, vw - 32));
+                  const effH = Math.min(rawSize.h, Math.max(280, vh - minY - 16));
+                  const maxX = Math.max(12, vw - effW - 12);
+                  const maxY = Math.max(minY, vh - effH - 12);
+                  const clampedX = Math.max(12, Math.min(maxX, pos.x));
+                  const clampedY = Math.max(minY, Math.min(maxY, pos.y));
+                  const size = { w: effW, h: effH };
 
-                {/* Mobile / Drawer Inspector (with Panel Size slider + edge drag handle) */}
+                  const startFloatingDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    e.preventDefault();
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const origX = clampedX;
+                    const origY = clampedY;
+                    const onMove = (ev: PointerEvent) => {
+                      const nextX = Math.max(12, Math.min(maxX, origX + (ev.clientX - startX)));
+                      const nextY = Math.max(minY, Math.min(maxY, origY + (ev.clientY - startY)));
+                      handleUpdateSettings({ floatingInspectorPos: { x: Math.round(nextX), y: Math.round(nextY) } });
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  };
+
+                  const startFloatingResize = (e: React.PointerEvent<HTMLDivElement>) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const origW = size.w;
+                    const origH = size.h;
+                    const onMove = (ev: PointerEvent) => {
+                      const maxW = Math.max(270, Math.min(540, vw - clampedX - 12));
+                      const maxH = Math.max(280, vh - clampedY - 12);
+                      const nextW = Math.max(270, Math.min(maxW, origW + (ev.clientX - startX)));
+                      const nextH = Math.max(280, Math.min(maxH, origH + (ev.clientY - startY)));
+                      handleUpdateSettings({ floatingInspectorSize: { w: Math.round(nextW), h: Math.round(nextH) } });
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  };
+
+                  return (
+                    <div
+                      style={
+                        isFloating
+                          ? {
+                              left: clampedX,
+                              top: clampedY,
+                              width: size.w,
+                              height: size.h,
+                            }
+                          : undefined
+                      }
+                      className={
+                        isFloating
+                          ? 'fixed z-[56] hidden overflow-hidden rounded-2xl border border-white/15 bg-[#161424]/95 shadow-2xl backdrop-blur-md lg:flex'
+                          : 'hidden h-full lg:flex'
+                      }
+                    >
+                      <InspectorPanel
+                        shapes={project.shapes}
+                        selectedShapeId={selectedShapeId}
+                        searchQuery=""
+                        projector={project.projector}
+                        keystone={project.keystone}
+                        background={project.background}
+                        editKeystonePins={editKeystonePins}
+                        cameraActive={cameraActive}
+                        cameraError={cameraError}
+                        cameraFacingMode={cameraFacingMode}
+                        onChangeCameraFacingMode={handleChangeCameraFacingMode}
+                        enableMaskMode={settings.enableMaskMode}
+                        onOpenSelectVisual={() => setVisualModalOpen(true)}
+                        onSelectShape={setSelectedShapeId}
+                        onUpdateShape={handleUpdateShape}
+                        onDuplicateShape={handleDuplicateShape}
+                        onDeleteShape={handleDeleteShape}
+                        onReorderShape={handleReorderShape}
+                        onUpdateProjector={handleUpdateProjector}
+                        onUpdateKeystone={handleUpdateKeystone}
+                        onResetKeystone={handleResetKeystone}
+                        onToggleEditKeystonePins={() => setEditKeystonePins((v) => !v)}
+                        onUpdateBackground={handleUpdateBackground}
+                        onStartCamera={startCamera}
+                        onStopCamera={stopCamera}
+                        onFreezeCamera={freezeCamera}
+                        onResumeCamera={resumeCamera}
+                        audioSettings={audioSettings}
+                        audioActive={audio.active}
+                        audioSource={audio.source}
+                        audioFileName={audio.fileName}
+                        audioError={audio.error}
+                        onUpdateAudioSettings={(patch) =>
+                          setAudioSettings((prev) => ({ ...prev, ...patch }))
+                        }
+                        onStartAudioMic={audio.startMic}
+                        onStartAudioFile={audio.startFile}
+                        onStopAudio={audio.stop}
+                        playlistSettings={playlistSettings}
+                        onUpdatePlaylistSettings={(patch) =>
+                          setPlaylistSettings((prev) => ({ ...prev, ...patch }))
+                        }
+                        onCopyShapeToNextScene={handleCopyShapeToNextScene}
+                        onAutoDetectCorners={handleAutoDetectCorners}
+                        effectPacks={effectPacks}
+                        onSaveEffectPack={handleSaveEffectPack}
+                        onApplyEffectPack={handleApplyEffectPack}
+                        panelSizePct={inspectorSizePct}
+                        onChangePanelSizePct={setInspectorSizePct}
+                        isFloating={isFloating}
+                        dockLeft={Boolean(settings.leftHandedMode) && !isFloating}
+                        onDragHeaderStart={startFloatingDrag}
+                        onToggleFloating={() =>
+                          handleUpdateSettings({ inspectorFloating: !isFloating })
+                        }
+                        onOpenBgRemover={(sh) =>
+                          setPngRemoverState({
+                            mode: 'edit',
+                            shapeId: sh.id,
+                            initialImageUrl: sh.mediaDataUrl,
+                            initialFileName: sh.mediaFileName,
+                          })
+                        }
+                      />
+                      {isFloating && (
+                        <div
+                          onPointerDown={startFloatingResize}
+                          title="Drag to resize inspector"
+                          className="absolute bottom-0 right-0 z-20 h-4 w-4 cursor-nwse-resize rounded-tl-md bg-white/10 hover:bg-[#8B7CF6]/70"
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Mobile / Bottom Sheet Inspector ("More" menu from bottom dock) */}
                 {!isPresenting && mobileInspectorOpen && (
                   <div
-                    className="fixed inset-0 z-[55] flex justify-end bg-black/35 touch-manipulation"
+                    className="fixed inset-0 z-[65] flex flex-col justify-end bg-black/45 touch-manipulation"
+                    role="dialog"
+                    aria-modal="true"
                     onPointerDown={(e) => {
                       (e.currentTarget as HTMLDivElement).dataset.bd = e.target === e.currentTarget ? '1' : '0';
                     }}
@@ -4756,68 +6326,48 @@ export default function App() {
                   >
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      style={
-                        {
-                          '--insp-panel-w': `${inspectorSizePct}vw`,
-                          '--insp-panel-w-sm': `${Math.round(220 + ((inspectorSizePct - 44) / 52) * 240)}px`,
-                        } as React.CSSProperties
-                      }
-                      className="relative flex h-full w-[var(--insp-panel-w)] max-w-[96vw] flex-col border-l border-white/10 bg-[#1a172a] shadow-2xl transition-[width] duration-150 ease-out sm:w-[var(--insp-panel-w-sm)]"
+                      style={{
+                        height: `${inspectorSheetHeightVh}vh`,
+                        maxHeight: 'calc(100dvh - env(safe-area-inset-top, 0px) - 12px)',
+                      }}
+                      className={`flex w-full flex-col rounded-t-3xl border-t border-white/15 bg-[#161424] pb-[env(safe-area-inset-bottom)] text-[#F1EFFA] shadow-2xl ${
+                        isDraggingInspectorSheet ? '' : 'transition-[height] duration-150 ease-out'
+                      }`}
                     >
+                      {/* Top drag handle for swipe up / swipe down sizing (identical to Add Shape) */}
                       <div
+                        tabIndex={0}
+                        onPointerDown={handleInspectorSheetResizeStart}
                         role="separator"
-                        aria-orientation="vertical"
-                        aria-label="Drag left edge to resize Studio Inspector"
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          const startX = e.clientX;
-                          const startPct = inspectorSizePct;
-                          const vw = Math.max(window.innerWidth, 320);
-                          const onMove = (ev: PointerEvent) => {
-                            const deltaPct = ((startX - ev.clientX) / vw) * 100;
-                            setInspectorSizePct(Math.max(44, Math.min(96, Math.round(startPct + deltaPct))));
-                          };
-                          const onUp = () => {
-                            window.removeEventListener('pointermove', onMove);
-                            window.removeEventListener('pointerup', onUp);
-                          };
-                          window.addEventListener('pointermove', onMove);
-                          window.addEventListener('pointerup', onUp);
-                        }}
-                        className="absolute -left-2.5 inset-y-0 z-10 flex w-5 cursor-ew-resize touch-none items-center justify-center"
+                        aria-orientation="horizontal"
+                        aria-valuemin={35}
+                        aria-valuemax={92}
+                        aria-valuenow={inspectorSheetHeightVh}
+                        aria-label="Drag up or down to resize Inspector panel"
+                        className="flex shrink-0 cursor-ns-resize touch-none justify-center pt-2.5 pb-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B7CF6]"
                       >
-                        <div className="h-14 w-1.5 rounded-full bg-white/25 hover:bg-[#8B7CF6]" />
+                        <div className="h-1.5 w-11 rounded-full bg-white/30 transition-colors hover:bg-[#8B7CF6]" />
                       </div>
-                      <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-3 py-2">
-                        <span className="text-xs font-semibold text-white">Studio Inspector</span>
+
+                      {/* Header */}
+                      <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-4 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <SlidersHorizontal className="h-4 w-4 text-[#34D399]" />
+                          <h3 className="text-base font-semibold text-white">
+                            {selectedShape ? `${selectedShape.name} — Inspector` : 'Studio Inspector'}
+                          </h3>
+                        </div>
                         <button
                           type="button"
                           onClick={() => setMobileInspectorOpen(false)}
                           aria-label="Close inspector"
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/5 hover:text-white"
+                          className="flex h-10 w-10 items-center justify-center rounded-xl text-[#9E99B8] touch-manipulation hover:bg-white/5 hover:text-white active:bg-white/10"
                         >
-                          <X className="h-4 w-4" />
+                          <X className="h-5 w-5" />
                         </button>
                       </div>
-                      <div className="shrink-0 border-b border-white/[0.06] bg-[#161424]/70 px-3 py-2">
-                        <label className="flex items-center gap-2 text-xs">
-                          <span className="shrink-0 text-[11px] font-medium text-[#d5d0eb]">Panel Size</span>
-                          <input
-                            type="range"
-                            min={44}
-                            max={96}
-                            step={1}
-                            value={inspectorSizePct}
-                            onChange={(e) => setInspectorSizePct(Number(e.target.value))}
-                            aria-label="Studio Inspector side panel size"
-                            className="studio-slider flex-1"
-                          />
-                          <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
-                            {inspectorSizePct}%
-                          </span>
-                        </label>
-                      </div>
-                      <div className="min-h-0 flex-1">
+
+                      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                         <InspectorPanel
                           isMobileDrawer
                           shapes={project.shapes}
@@ -4829,6 +6379,8 @@ export default function App() {
                           editKeystonePins={editKeystonePins}
                           cameraActive={cameraActive}
                           cameraError={cameraError}
+                          cameraFacingMode={cameraFacingMode}
+                          onChangeCameraFacingMode={handleChangeCameraFacingMode}
                           enableMaskMode={settings.enableMaskMode}
                           onOpenSelectVisual={() => {
                             setMobileInspectorOpen(false);
@@ -4868,63 +6420,152 @@ export default function App() {
                           effectPacks={effectPacks}
                           onSaveEffectPack={handleSaveEffectPack}
                           onApplyEffectPack={handleApplyEffectPack}
+                          onOpenBgRemover={(sh) => {
+                            setMobileInspectorOpen(false);
+                            setPngRemoverState({
+                              mode: 'edit',
+                              shapeId: sh.id,
+                              initialImageUrl: sh.mediaDataUrl,
+                              initialFileName: sh.mediaFileName,
+                            });
+                          }}
                         />
                       </div>
                     </div>
                   </div>
                 )}
               </div>
-            )}
           </main>
         </>
       )}
 
       {/* Full Select Visual Picker */}
-      <SelectVisualModal
-        isOpen={visualModalOpen}
-        onClose={() => setVisualModalOpen(false)}
-        activePreset={selectedShape?.effect.preset}
-        recentVisuals={recentVisuals}
-        targetShapeName={selectedShape?.name ?? null}
-        onApplyPreset={handleApplyVisualPreset}
-        onApplySolidColor={handleApplySolidColor}
-        onImportImage={handleImportImageVisual}
-        onImportVideo={handleImportVideoVisual}
-        onApplySketch={handleApplySketchVisual}
-        onOpenSketchAnimation={() => setSketchModalOpen(true)}
-        onToggleLiveVideoInput={handleToggleLiveVideoInput}
-        liveVideoActive={Boolean(liveVideoStream)}
-      />
+      {visualModalOpen && (
+        <Suspense fallback={null}>
+          <SelectVisualModal
+            isOpen={visualModalOpen}
+            onClose={() => setVisualModalOpen(false)}
+            activePreset={selectedShape?.effect.preset}
+            recentVisuals={recentVisuals}
+            targetShapeName={selectedShape?.name ?? null}
+            onApplyPreset={handleApplyVisualPreset}
+            onApplySmartRecipe={handleApplySmartRecipe}
+            currentEffect={selectedShape?.effect ?? null}
+            currentAudioSettings={audioSettings}
+            customSmartRecipes={customSmartRecipes}
+            hiddenBuiltInRecipes={hiddenBuiltInRecipes}
+            pinnedSmartRecipes={pinnedSmartRecipes}
+            onSaveCustomSmartRecipes={handleSaveCustomSmartRecipes}
+            onSaveHiddenBuiltInRecipes={handleSaveHiddenBuiltInRecipes}
+            onSavePinnedSmartRecipes={handleSavePinnedSmartRecipes}
+            onNotify={showToast}
+            onApplySolidColor={handleApplySolidColor}
+            onImportImage={handleImportImageVisual}
+            onImportVideo={handleImportVideoVisual}
+            onApplySketch={handleApplySketchVisual}
+            onOpenSketchAnimation={() => setSketchModalOpen(true)}
+            onToggleLiveVideoInput={handleToggleLiveVideoInput}
+            liveVideoActive={Boolean(liveVideoStream)}
+            cameraFacingMode={cameraFacingMode}
+            onChangeCameraFacingMode={handleChangeCameraFacingMode}
+            audioActive={audio.active}
+            onStartMic={() => {
+              setAudioSettings((prev) => ({ ...prev, enabled: true }));
+              void audio.startMic();
+            }}
+            onStartAudioFile={(file) => {
+              setAudioSettings((prev) => ({ ...prev, enabled: true }));
+              void audio.startFile(file);
+            }}
+            onOpenReactive={() => setReactiveOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Sketch Animation Feature Modal */}
-      <SketchAnimationModal
-        isOpen={sketchModalOpen}
-        onClose={() => setSketchModalOpen(false)}
-        shapes={project.shapes}
-        activeShapeId={selectedShapeId}
-        activeSceneName={scenes.find((sc) => sc.id === activeSceneId)?.name ?? 'Scene 1'}
-        onSaveSketch={handleSaveSketchAnimation}
-      />
+      {sketchModalOpen && (
+        <Suspense fallback={null}>
+          <SketchAnimationModal
+            isOpen={sketchModalOpen}
+            onClose={() => setSketchModalOpen(false)}
+            shapes={project.shapes}
+            activeShapeId={selectedShapeId}
+            activeSceneName={scenes.find((sc) => sc.id === activeSceneId)?.name ?? 'Scene 1'}
+            onSaveSketch={handleSaveSketchAnimation}
+          />
+        </Suspense>
+      )}
+
+      {/* Transparent PNG Auto & Manual Background Remover Modal */}
+      {Boolean(pngRemoverState) && (
+        <Suspense fallback={null}>
+          <TransparentPngModal
+            isOpen={Boolean(pngRemoverState)}
+            mode={pngRemoverState?.mode ?? 'create'}
+            initialImageUrl={pngRemoverState?.initialImageUrl}
+            initialFileName={pngRemoverState?.initialFileName}
+            onCancel={() => setPngRemoverState(null)}
+            onConfirm={handleConfirmTransparentPng}
+          />
+        </Suspense>
+      )}
 
       {/* Full General Settings Screen */}
       {settingsOpen && (
-        <GeneralSettingsView
-          settings={settings}
-          onUpdateSettings={handleUpdateSettings}
-          onBack={() => setSettingsOpen(false)}
-          isTouchLayout={isTouchLayout}
-          onToggleTouchLayout={() => {
-            setIsTouchLayout((v) => !v);
-            setMobileInspectorOpen(false);
-            showToast(!isTouchLayout ? 'Android touch layout enabled' : 'Desktop layout enabled');
-          }}
-          onImportProjectJson={() => fileLoadInputRef.current?.click()}
-          onExportGodotZip={handleExportGodotZip}
-          onRestoreAutoSave={handleRestoreAutoSave}
-          lastAutoSaveAt={lastAutoSaveAt}
-          mediaStorageLabel={mediaStorageLabel}
-          onCleanupUnusedMedia={handleCleanupUnusedMedia}
-        />
+        <Suspense fallback={null}>
+          <GeneralSettingsView
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onBack={() => setSettingsOpen(false)}
+            isTouchLayout={isTouchLayout}
+            onToggleTouchLayout={() => {
+              setIsTouchLayout((v) => !v);
+              setMobileInspectorOpen(false);
+              showToast(!isTouchLayout ? 'Touch layout' : 'Desktop layout');
+            }}
+            onImportProjectJson={() => fileLoadInputRef.current?.click()}
+            onRestoreAutoSave={handleRestoreAutoSave}
+            lastAutoSaveAt={lastAutoSaveAt}
+            mediaStorageLabel={mediaStorageLabel}
+            onCleanupUnusedMedia={handleCleanupUnusedMedia}
+            audioReactiveEnabled={audioSettings.enabled}
+            onToggleAudioReactive={() => {
+              const nextEnabled = !audioSettings.enabled;
+              setAudioSettings((prev) => ({ ...prev, enabled: nextEnabled }));
+              showToast(nextEnabled ? 'Reactive on' : 'Reactive off');
+            }}
+            onNotify={showToast}
+            onReloadFromBackup={() => {
+              const reloadedProj = loadSavedProject();
+              projectRef.current = reloadedProj;
+              setProject(reloadedProj);
+              setRecentProjects(loadRecentProjects());
+              setMidiBindings(loadMidiBindings());
+              setCustomQuickLayouts(loadCustomQuickLayouts());
+              setHiddenBuiltInRigs(loadHiddenBuiltInRigs());
+              setCustomSmartRecipes(loadCustomSmartRecipes());
+              setHiddenBuiltInRecipes(loadHiddenBuiltInRecipes());
+              setPinnedSmartRecipes(loadPinnedSmartRecipes());
+              try {
+                const rawPacks = localStorage.getItem('lumenmap_effect_packs_v1');
+                if (rawPacks) setEffectPacks(JSON.parse(rawPacks) as EffectPresetPack[]);
+              } catch {
+                // ignore
+              }
+              try {
+                const rawSnaps = localStorage.getItem('lumenmap_scene_snapshots');
+                if (rawSnaps) setSceneSnapshots(JSON.parse(rawSnaps) as SceneSnapshotEntry[]);
+              } catch {
+                // ignore
+              }
+              applyLayoutSpacingCssVars(loadLayoutSpacing());
+              applyStudioThemeCssVars({
+                ...DEFAULT_STUDIO_SETTINGS,
+                ...(reloadedProj.settings ?? {}),
+              });
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Project Library & Starter Templates Modal */}
@@ -4971,7 +6612,7 @@ export default function App() {
         onOpenSavedProjects={() => setSavedProjectsOpen(true)}
       />
 
-      {/* Live Show Deck, MIDI Mapping & Throw Calculator */}
+      {/* Live Show Deck, Routing, QR Remote, MIDI & Throw Calculator */}
       <ShowDeckModal
         isOpen={showDeckOpen}
         onClose={() => setShowDeckOpen(false)}
@@ -4989,11 +6630,23 @@ export default function App() {
         onTakeSnapshot={() => {
           if (snapshotFnRef.current) {
             snapshotFnRef.current();
-            showToast('Saved stage snapshot PNG');
+            showToast('Snapshot saved');
           }
         }}
         onTapTempo={handleTapTempo}
         tapBpm={tapBpm}
+        bpm={bpm}
+        onChangeBpm={setBpm}
+        detectedBpm={audio.detectedBpm}
+        autoBpmSync={Boolean(audioSettings.autoBpmSync)}
+        onToggleAutoBpmSync={() =>
+          setAudioSettings((prev) => ({ ...prev, autoBpmSync: !prev.autoBpmSync }))
+        }
+        onPanicReset={handlePanicReset}
+        liveReceivers={liveReceivers}
+        remoteControlUrl={remoteControlUrl}
+        wsRoomId={wsRoomId}
+        onNotify={showToast}
         midiBindings={midiBindings}
         midiSupported={midi.supported}
         midiConnectedCount={midi.connectedCount}
@@ -5001,40 +6654,43 @@ export default function App() {
         onUpdateMidiBinding={(id, patch) =>
           setMidiBindings((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)))
         }
+        onResetMidiBindings={() => {
+          setMidiBindings(DEFAULT_MIDI_BINDINGS);
+          showToast('Shortcuts reset');
+        }}
       />
 
       {/* Connect Projector Modal */}
-      <ConnectProjectorModal
-        isOpen={connectModalOpen}
-        onClose={() => setConnectModalOpen(false)}
-        outputViewMode={outputViewMode}
-        secondaryOrientation={secondaryOrientation}
-        secondaryProjectorPosition={splitPlacement}
-        onChangeSecondaryOrientation={handleSetSecondaryOrientation}
-        onChangeSecondaryProjectorPosition={handleSetSecondaryPosition}
-        onLaunchProjectorWindow={handleLaunchProjectorWindow}
-        onOpenSecondaryWindow={() => {
-          setActiveWorkspace('studio');
-          setCurrentScreen('editor');
-          setStudioMode('fit');
-          setOutputViewMode('split');
-          setEditKeystonePins(false);
-          setToolMode('move');
-          showToast('Split preview active (local window only)');
-        }}
-        onStartBlackoutMode={() => {
-          blackoutReturnRef.current = {
-            screen: currentScreen,
-            workspace: activeWorkspace,
-            outputViewMode,
-          };
-          setActiveWorkspace('studio');
-          setCurrentScreen('editor');
-          setOutputViewMode('projector');
-          setConnectModalOpen(false);
-          setIsPresenting(true);
-          document.documentElement.requestFullscreen?.().catch(() => {});
-        }}
+      {connectModalOpen && (
+        <Suspense fallback={null}>
+          <ConnectProjectorModal
+            isOpen={connectModalOpen}
+            onClose={() => setConnectModalOpen(false)}
+            outputViewMode={outputViewMode}
+            secondaryOrientation={secondaryOrientation}
+            secondaryProjectorPosition={splitPlacement}
+            onChangeSecondaryOrientation={handleSetSecondaryOrientation}
+            onChangeSecondaryProjectorPosition={handleSetSecondaryPosition}
+            onLaunchProjectorWindow={handleLaunchProjectorWindow}
+            onOpenSecondaryWindow={() => {
+              setCurrentScreen('editor');
+              setStudioMode('fit');
+              setOutputViewMode('split');
+              setEditKeystonePins(false);
+              setToolMode('move');
+              showToast('Split on');
+            }}
+            onStartBlackoutMode={() => {
+              blackoutReturnRef.current = {
+                screen: currentScreen,
+                outputViewMode,
+              };
+              setCurrentScreen('editor');
+              setOutputViewMode('projector');
+              setConnectModalOpen(false);
+              setIsPresenting(true);
+              document.documentElement.requestFullscreen?.().catch(() => {});
+            }}
         onResetOutputToEditor={() => {
           setOutputViewMode('editor');
           setEditKeystonePins(false);
@@ -5075,52 +6731,204 @@ export default function App() {
         onDismissScreenDetailsError={() => setScreenDetailsError(null)}
         wsReconnectInfo={wsReconnectInfo}
         isNativeApk={isCapacitorNativeApp()}
+        isDesktopApp={isDesktopApp}
+        platformKind={platformKind}
+        networkLoopbackOnly={networkLoopbackOnly}
         wirelessScanSupported={wirelessScanSupported}
         audioSyncActive={audio.active && audioSettings.enabled}
         videoSyncActive={project.shapes.some((s) => s.visualSource === 'video')}
       />
-
-      {/* Offline Awareness Banner */}
-      {!isOnline && !IS_PROJECTOR_FEED_MODE && !isPresenting && (
-        <div className="fixed top-3 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/45 bg-[#242136] px-4 py-1.5 text-xs font-medium text-amber-200 shadow-xl">
-          <span>Offline — local editing works, wireless sync paused</span>
-        </div>
+        </Suspense>
       )}
 
-      {/* Persistent Camera Permission Recovery Card */}
-      {cameraPermissionError && !isPresenting && (
-        <div className="fixed bottom-24 left-1/2 z-[55] flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-start justify-between gap-3 rounded-2xl border border-amber-400/40 bg-[#242136] p-3.5 text-xs text-amber-100 shadow-2xl">
-          <span className="leading-relaxed">{cameraPermissionError}</span>
-          <button
-            type="button"
-            onClick={() => setCameraPermissionError(null)}
-            aria-label="Dismiss camera permission notice"
-            className="shrink-0 rounded-lg p-1.5 hover:bg-white/10"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {/* Coordinated Top & Bottom HUD Notifications (zero collision with TopBar, Canvas HUD row, or Active Bottom Docks) */}
+      {(() => {
+        const hudMappingBarActive =
+          !isPresenting &&
+          !playlistSettings.showLocked &&
+          (outputViewMode === 'editor' || outputViewMode === 'split') &&
+          studioMode === 'fit' &&
+          !editKeystonePins &&
+          toolMode !== 'warp' &&
+          activeBuilder === 'none';
+        const topAnchorExpr =
+          currentScreen === 'editor'
+            ? hudMappingBarActive
+              ? 'calc(var(--lumen-header-h, 56px) + 60px)'
+              : 'calc(var(--lumen-header-h, 56px) + 8px)'
+            : 'calc(env(safe-area-inset-top, 0px) + 12px)';
+        const bottomAnchorExpr =
+          currentScreen === 'editor'
+            ? studioMode === 'play'
+              ? 'calc(var(--lumen-play-dock-h, 148px) + 12px)'
+              : 'calc(max(var(--lumen-editor-bottom-h, 76px), 76px) + 12px)'
+            : 'calc(env(safe-area-inset-bottom, 0px) + 16px)';
 
-      {/* Undo Toast for Reversible Recent-Project Removal */}
-      {undoToast && !isPresenting && (
-        <div className="fixed bottom-24 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-full border border-[#8B7CF6]/50 bg-[#242136] px-4 py-2 text-xs text-white shadow-2xl">
-          <span className="truncate">{undoToast.message}</span>
-          <button
-            type="button"
-            onClick={undoToast.onUndo}
-            className="shrink-0 rounded-full bg-[#6855D6] px-3 py-1 font-semibold text-white hover:bg-[#5B48C4]"
-          >
-            Undo
-          </button>
-        </div>
-      )}
+        const pos = settings.toastPosition ?? 'bottom';
+        const isTopToast = pos === 'top' || pos === 'top-left' || pos === 'top-right';
+        const showStandardToast = Boolean(toast && !undoToast && !cameraPermissionError && !isPresenting);
+        const showOfflineBanner = Boolean(!isOnline && !IS_PROJECTOR_FEED_MODE && !isPresenting);
+        const showCompareBadge = Boolean(compareSnapshotId && !sceneToolsOpen && !isPresenting);
+        const showStageHealth = Boolean(
+          playlistSettings.stageHealthVisible && !isPresenting && currentScreen === 'editor',
+        );
 
-      {toast && !undoToast && !cameraPermissionError && !isPresenting && (
-        <div className="pointer-events-none fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#34D399]/40 bg-[#242136] px-4 py-2 text-xs font-medium text-white shadow-xl">
-          {toast}
-        </div>
-      )}
+        const renderToastPill = () =>
+          showStandardToast && toast ? (
+            <div className="pointer-events-auto flex max-w-[88vw] items-center gap-2.5 rounded-full border border-[#34D399]/40 bg-[#242136]/95 px-3.5 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-md">
+              <span className="truncate">{toast.message}</span>
+              {toast.onUndo && settings.toastShowUndo !== false && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = toast.onUndo;
+                    setToast(null);
+                    fn?.();
+                  }}
+                  className="shrink-0 rounded-full bg-[#8B7CF6] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#7A6AE6]"
+                >
+                  Undo
+                </button>
+              )}
+            </div>
+          ) : null;
+
+        return (
+          <>
+            {/* Top Ordered Notification & Telemetry Stack */}
+            {(showOfflineBanner || showCompareBadge || showStageHealth || (showStandardToast && isTopToast)) && (
+              <div
+                style={{ top: topAnchorExpr }}
+                className="pointer-events-none fixed inset-x-3 z-[58] flex flex-col gap-1.5"
+              >
+                {showOfflineBanner && (
+                  <div className="flex justify-center">
+                    <div className="pointer-events-auto flex max-w-[92vw] items-center gap-2 rounded-full border border-amber-400/45 bg-[#242136] px-4 py-1.5 text-xs font-medium text-amber-200 shadow-xl">
+                      <span>Offline — local editing works, wireless sync paused</span>
+                    </div>
+                  </div>
+                )}
+
+                {showCompareBadge && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setCompareSnapshotId(null)}
+                      className="pointer-events-auto rounded-full border border-[#34D399]/60 bg-[#161424]/95 px-4 py-1.5 text-xs font-semibold text-[#a7f3d0] shadow-xl backdrop-blur-sm hover:bg-[#34D399]/20"
+                    >
+                      A/B Snapshot Preview · Tap to exit
+                    </button>
+                  </div>
+                )}
+
+                {(showStageHealth || (showStandardToast && isTopToast)) && (
+                  <div
+                    className={`flex flex-wrap items-start gap-2 ${
+                      pos === 'top-left'
+                        ? 'justify-start'
+                        : pos === 'top-right'
+                          ? 'justify-between'
+                          : 'justify-between'
+                    }`}
+                  >
+                    {showStageHealth && (
+                      <div
+                        className={`pointer-events-auto flex items-center gap-2 rounded-xl border border-white/15 bg-[#161424]/92 px-3 py-1.5 font-mono text-[11px] text-[#F1EFFA] shadow-xl backdrop-blur-md ${
+                          settings.leftHandedMode ? 'order-last ml-auto' : ''
+                        }`}
+                      >
+                        <span className="text-[#34D399]">{stageFps} FPS</span>
+                        <span className="text-white/25">·</span>
+                        <span>{tapBpm ?? bpm} BPM</span>
+                        <span className="text-white/25">·</span>
+                        <span>{liveReceivers.length} Out</span>
+                        {playlistSettings.showLocked && (
+                          <>
+                            <span className="text-white/25">·</span>
+                            <button
+                              type="button"
+                              onClick={() => setPlaylistSettings((p) => ({ ...p, showLocked: false }))}
+                              className="font-sans text-[10px] font-semibold text-amber-300 hover:text-amber-200"
+                            >
+                              Locked
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handlePanicReset}
+                          className="ml-1 rounded-md border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    )}
+
+                    {showStandardToast && isTopToast && (
+                      <div
+                        className={`flex ${
+                          pos === 'top-right'
+                            ? 'ml-auto justify-end'
+                            : pos === 'top-left'
+                              ? 'justify-start'
+                              : 'flex-1 justify-center'
+                        }`}
+                      >
+                        {renderToastPill()}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Bottom Coordinated Notification Dock */}
+            {((cameraPermissionError && !isPresenting) ||
+              (undoToast && !isPresenting) ||
+              (showStandardToast && !isTopToast)) && (
+              <div
+                style={{ bottom: bottomAnchorExpr }}
+                className={`pointer-events-none fixed inset-x-3 z-[62] flex flex-col gap-2 ${
+                  pos === 'bottom-left' && !cameraPermissionError && !undoToast
+                    ? 'items-start'
+                    : pos === 'bottom-right' && !cameraPermissionError && !undoToast
+                      ? 'items-end'
+                      : 'items-center'
+                }`}
+              >
+                {cameraPermissionError && !isPresenting && (
+                  <div className="pointer-events-auto flex w-full max-w-md items-start justify-between gap-3 rounded-2xl border border-amber-400/40 bg-[#242136] p-3.5 text-xs text-amber-100 shadow-2xl">
+                    <span className="leading-relaxed">{cameraPermissionError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCameraPermissionError(null)}
+                      aria-label="Dismiss camera permission notice"
+                      className="shrink-0 rounded-lg p-1.5 hover:bg-white/10"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+
+                {undoToast && !isPresenting && (
+                  <div className="pointer-events-auto flex max-w-[92vw] items-center gap-3 rounded-full border border-[#8B7CF6]/50 bg-[#242136] px-4 py-2 text-xs text-white shadow-2xl">
+                    <span className="truncate">{undoToast.message}</span>
+                    <button
+                      type="button"
+                      onClick={undoToast.onUndo}
+                      className="shrink-0 rounded-full bg-[#6855D6] px-3 py-1 font-semibold text-white hover:bg-[#5B48C4]"
+                    >
+                      Undo
+                    </button>
+                  </div>
+                )}
+
+                {showStandardToast && !isTopToast && renderToastPill()}
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {activeBuilder === 'text' && (
         <TextMappingModal
@@ -5141,7 +6949,7 @@ export default function App() {
           onCycleMappingStyle={handleCycleMappingStyle}
           onCancel={() => setActiveBuilder('none')}
           onComplete={(newShape) =>
-            handleConfirmMultipleShapes([newShape], 'Created outline — drag points to refine')
+            handleConfirmMultipleShapes([newShape], 'Added outline')
           }
         />
       )}
@@ -5150,13 +6958,18 @@ export default function App() {
         isOpen={reactiveOpen}
         onClose={() => setReactiveOpen(false)}
         bpm={tapBpm ?? bpm}
+        detectedBpm={audio.detectedBpm}
         onChangeBpm={setBpm}
         onTapTempo={handleTapTempo}
         audioActive={audio.active}
+        audioSource={audio.source}
+        audioFileName={audio.fileName}
         audioError={audio.error}
         audioLevelsRef={audio.levelsRef}
         audioSettings={audioSettings}
         onStartMic={audio.startMic}
+        onStartAudioFile={audio.startFile}
+        onStartSystemAudio={audio.startSystemAudio}
         onStopAudio={audio.stop}
         onUpdateAudioSettings={(patch) => setAudioSettings((prev) => ({ ...prev, ...patch }))}
         midiSupported={midi.supported}
@@ -5179,13 +6992,102 @@ export default function App() {
         activeSceneId={activeSceneId}
         onSelectScene={handleSelectScene}
         onAddScene={handleAddScene}
-        cues={timelineCues}
-        onChangeCues={setTimelineCues}
+        sequence={timelineSequence}
+        onChangeSequence={(nextSeq) => {
+          setTimelineSequence(nextSeq);
+          setTimelineCues(nextSeq.cues);
+          setBpm(nextSeq.bpm);
+          commitProject(
+            (prev) => ({ ...prev, timelineSequence: nextSeq }),
+            false,
+          );
+        }}
+        playing={timelinePlaying}
+        onTogglePlaying={(next) =>
+          setTimelinePlaying((prev) => (typeof next === 'boolean' ? next : !prev))
+        }
+        playhead={timelinePlayhead}
+        onSeekPlayhead={(sec) => {
+          setTimelinePlayhead(sec);
+          const hit = timelineSequence.cues.find(
+            (c) => sec >= c.startSec && sec < c.startSec + c.durationSec,
+          );
+          if (hit && hit.sceneId !== activeSceneId) handleSelectScene(hit.sceneId);
+        }}
+        overrides={timelineOverrides}
+        audioUrl={timelineAudioUrl}
+        onAudioFileSelected={(file) => {
+          const url = URL.createObjectURL(file);
+          setTimelineAudioUrl((prev) => {
+            if (prev && prev.startsWith('blob:')) {
+              try { URL.revokeObjectURL(prev); } catch { /* ignore */ }
+            }
+            return url;
+          });
+        }}
       />
+
+      {/* Hidden synced audio playback element for Timeline Audio Track */}
+      {timelineAudioUrl && (
+        <audio
+          ref={timelineAudioElRef}
+          src={timelineAudioUrl}
+          muted={Boolean(timelineSequence.audioTrack?.muted)}
+          className="hidden"
+        />
+      )}
+
+      {/* Compact floating mini-transport while Timeline runs live outside the modal */}
+      {timelinePlaying && !timelineOpen && !isPresenting && (
+        <div className="pointer-events-auto fixed left-1/2 top-16 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-[#19152a]/92 px-3 py-1.5 text-xs text-white shadow-xl backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => setTimelinePlaying(false)}
+            aria-label="Pause timeline"
+            className="flex h-6 w-6 items-center justify-center rounded-full bg-[#8B7CF6] text-white hover:bg-[#7A68F0]"
+          >
+            <Pause className="h-3 w-3" />
+          </button>
+          <span className="max-w-[110px] truncate font-medium">
+            {scenes.find((s) => s.id === activeSceneId)?.name ?? 'Timeline'}
+          </span>
+          <span className="font-mono text-[11px] text-[#34D399] tabular-nums">
+            {`${Math.floor(timelinePlayhead / 60)}:${String(Math.floor(timelinePlayhead % 60)).padStart(2, '0')}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setTimelineOpen(true)}
+            className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#d5d0eb] hover:bg-white/20 hover:text-white"
+          >
+            Timeline
+          </button>
+        </div>
+      )}
+
+      <SceneToolsDrawer
+        isOpen={sceneToolsOpen}
+        onClose={() => setSceneToolsOpen(false)}
+        snapshots={sceneSnapshots}
+        compareSnapshotId={compareSnapshotId}
+        onSaveSnapshot={handleSaveSceneSnapshot}
+        onRestoreSnapshot={handleRestoreSceneSnapshot}
+        onDeleteSnapshot={handleDeleteSceneSnapshot}
+        onToggleCompareSnapshot={setCompareSnapshotId}
+        pastStates={past}
+        futureStates={future}
+        currentShapeCount={project.shapes.length}
+        onJumpToPast={handleJumpToPast}
+        onJumpToFuture={handleJumpToFuture}
+      />
+
+      {/* Snapshot A/B Preview & Stage Health Strip are rendered in the coordinated Top HUD Stack above */}
 
       {showSplash && (
         <SplashScreen
           disableAnimations={project.settings?.disableAppAnimations}
+          customTitle={settings.customAppTitle}
+          customSubtitle={settings.customAppSubtitle}
+          skipSplash={Boolean(settings.skipSplash)}
           onFinish={() => setShowSplash(false)}
         />
       )}

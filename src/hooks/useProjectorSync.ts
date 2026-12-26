@@ -101,7 +101,19 @@ export function useProjectorSync<TPacket>(
     }
 
     // 2. BroadcastChannel sync (same-origin tabs / popup windows)
-    const receiverId = `rx_${Math.random().toString(36).slice(2, 10)}`;
+    const receiverId = (() => {
+      if (typeof window !== 'undefined') {
+        const param = new URLSearchParams(window.location.search).get('screenId');
+        if (param && param.trim()) return param.trim().slice(0, 48);
+        try {
+          const saved = sessionStorage.getItem('lumenmap_screen_id');
+          if (saved) return saved;
+        } catch {
+          // ignore
+        }
+      }
+      return `rx_${Math.random().toString(36).slice(2, 10)}`;
+    })();
     const receiverName =
       typeof window !== 'undefined' && window.location.search.includes('native=1')
         ? 'HDMI Projector (Native)'
@@ -173,7 +185,7 @@ export function useProjectorSync<TPacket>(
     // 3. Optional WebSocket room sync (ONLY when a reachable ws:// or wss:// relay URL is configured)
     const trimmedRelay = (relayUrl ?? '').trim();
     const hasValidRelay = Boolean(trimmedRelay) && isValidWsUrl(trimmedRelay);
-    const hasValidRoom = /^[a-zA-Z0-9_-]{4,32}$/.test(roomCode);
+    const hasValidRoom = /^[a-zA-Z0-9_-]{6,32}$/.test(roomCode);
 
     const openSocket = () => {
       if (cancelled || !hasValidRelay || !hasValidRoom) return;

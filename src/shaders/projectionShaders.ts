@@ -14,6 +14,14 @@ export const EFFECT_PRESET_INDEX: Record<EffectPreset, number> = {
   pixel_matrix: 9,
   contour_waves: 10,
   shape_aware_neon: 11,
+  audio_spectrum: 12,
+  audio_waveform: 13,
+  audio_radial: 14,
+  audio_plasma: 15,
+  audio_ribbons: 16,
+  audio_particles: 17,
+  audio_vu_meter: 18,
+  milkdrop: 19,
 };
 
 /**
@@ -159,6 +167,10 @@ export const PROJECTION_EFFECT_FRAG = /* glsl */ `
   uniform float uOpacity;
   uniform float uMaskInvert;
   uniform float uMaskFeather;
+  uniform vec4 uChromaKey; // rgb + enabled flag (w > 0.5)
+  uniform vec2 uChromaParams; // tolerance, softness
+  uniform vec4 uChromaExtra; // x: mode (0=chroma, 1=luma), y: despill (0..1), z: invert (0|1), w: reserved
+  uniform vec4 uTintColor; // rgb + opacity (w)
   uniform float uCornerRadius; // 0..0.5 rounded corners for quad shapes
   uniform float uFlipH;
   uniform float uFlipV;
@@ -192,6 +204,9 @@ export const PROJECTION_EFFECT_FRAG = /* glsl */ `
   uniform vec4 uCropRect;      // minX, minY, maxX, maxY (default 0,0,1,1)
   uniform float uAudioBass;
   uniform float uAudioEnergy;
+  uniform float uAudioActive;
+  uniform float uAudioIdleFlat;
+  uniform sampler2D uAudioTex; // 64x2 RGBA: row 0 (y=0.25) = spectrum, row 1 (y=0.75) = waveform
 
   varying vec2 vUv;
   varying vec3 vNormal;
@@ -518,6 +533,235 @@ export const PROJECTION_EFFECT_FRAG = /* glsl */ `
       float line = 1.0 - smoothstep(0.0, 0.12, abs(fract(n * 2.2) - 0.5));
       outColor = mix(uSecondaryColor * 0.15, uColor * 1.5, line);
       if (uUseMediaTex > 0.5) outColor = media.rgb * (0.45 + line * 1.05);
+    } else if (uPreset == 12) {
+      // Live Sound Spectrum (32 Poweramp-style LED bars with mirror reflection & peak glow)
+      float numBars = 32.0;
+      float barCoord = uv.x * numBars;
+      float barId = floor(barCoord);
+      float barLocalX = fract(barCoord);
+      float binU = (barId + 0.5) / numBars;
+      // Symmetric musical layout: mirror low-to-high from center outward
+      float symU = abs(binU * 2.0 - 1.0);
+      float sampleSpec = texture2D(uAudioTex, vec2(clamp(symU, 0.01, 0.99), 0.25)).r;
+      float samplePeak = texture2D(uAudioTex, vec2(clamp(symU, 0.01, 0.99), 0.25)).g;
+      // Animated preview wave when idle (unless Flat When Silent is enabled)
+      float previewSpec =
+        0.16 +
+        0.52 * pow(max(0.0, 1.0 - symU * 0.65), 1.2) *
+          (0.45 + 0.35 * sin(t * 4.2 + barId * 0.55) + 0.2 * sin(t * 7.5 - barId * 0.9));
+      float idleSpec = mix(previewSpec, 0.025, uAudioIdleFlat);
+      float amp = mix(idleSpec, clamp(sampleSpec * 1.18 + 0.04, 0.03, 1.0), uAudioActive);
+      float peakCap = mix(idleSpec + mix(0.07, 0.0, uAudioIdleFlat), clamp(samplePeak * 1.18 + 0.06, 0.04, 1.0), uAudioActive);
+
+      float barGap = step(0.14, barLocalX) * step(barLocalX, 0.86);
+      float distY = abs(uv.y - 0.5) * 2.0; // mirror from center axis
+      float inBar = step(distY, amp);
+      float ledSeg = step(0.18, fract(distY * 14.0));
+      float peakLine = 1.0 - smoothstep(0.0, 0.048, abs(distY - peakCap));
+      float halo = exp(-max(0.0, distY - amp) * 8.0) * 0.35;
+
+      vec3 barGrad = mix(uSecondaryColor, uColor, clamp(distY / max(amp, 0.12), 0.0, 1.0));
+      barGrad = mix(barGrad, vec3(1.0, 1.0, 1.0), smoothstep(0.75, 1.0, distY) * 0.55);
+      float centerBeam = (1.0 - smoothstep(0.0, 0.025, distY)) * (0.45 + uAudioBass * 0.7);
+      vec3 bgGrad = mix(vec3(0.02, 0.015, 0.05), uSecondaryColor * 0.14, 1.0 - distY);
+
+      vec3 specCol =
+        bgGrad +
+        barGrad * inBar * barGap * (0.78 + 0.35 * ledSeg) * (1.0 + uAudioBass * 0.45) +
+        mix(uColor, vec3(1.0), 0.8) * peakLine * barGap * 1.35 +
+        uColor * halo * barGap +
+        mix(uColor, uSecondaryColor, 0.5) * centerBeam;
+
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.45 + specCol * 1.05 : specCol;
+    } else if (uPreset == 13) {
+      // Live Sound Waveform (Poweramp-style dual glowing oscilloscope wave)
+      float sampleWave = texture2D(uAudioTex, vec2(clamp(uv.x, 0.01, 0.99), 0.75)).r - 0.5;
+      float sampleSpec = texture2D(uAudioTex, vec2(clamp(abs(uv.x * 2.0 - 1.0), 0.01, 0.99), 0.25)).r;
+      float previewWave =
+        sin(uv.x * 16.0 - t * 5.2) * 0.18 * (0.65 + 0.35 * sin(t * 2.3 + uv.x * 6.0)) +
+        sin(uv.x * 31.0 + t * 8.1) * 0.08;
+      float idleWave1 = mix(previewWave, 0.0, uAudioIdleFlat);
+      float idleWave2 = mix(sin(uv.x * 12.0 + t * 4.0) * 0.14, 0.0, uAudioIdleFlat);
+      float wv = mix(idleWave1, sampleWave * 1.65, uAudioActive);
+      float wv2 = mix(
+        idleWave2,
+        (texture2D(uAudioTex, vec2(clamp(1.0 - uv.x, 0.01, 0.99), 0.75)).r - 0.5) * 1.35,
+        uAudioActive
+      );
+
+      float yCenter = uv.y - 0.5;
+      float d1 = abs(yCenter - wv);
+      float d2 = abs(yCenter + wv2 * 0.8);
+      float env = mix(mix(0.28, 0.04, uAudioIdleFlat), 0.15 + sampleSpec * 0.65, uAudioActive);
+
+      float core1 = 1.0 - smoothstep(0.0, 0.022, d1);
+      float glow1 = exp(-d1 * 12.0);
+      float core2 = 1.0 - smoothstep(0.0, 0.018, d2);
+      float glow2 = exp(-d2 * 14.0);
+      float fillBand = step(abs(yCenter), abs(wv)) * 0.22;
+      float gridLine = (1.0 - smoothstep(0.0, 0.008, abs(yCenter))) * 0.35;
+
+      vec3 colWave =
+        mix(vec3(0.02, 0.015, 0.06), uSecondaryColor * 0.18, exp(-abs(yCenter) * 4.0)) +
+        mix(uColor, uSecondaryColor, uv.x) * (fillBand + env * 0.12) +
+        uColor * (glow1 * 0.95 + core1 * 1.45) +
+        uSecondaryColor * (glow2 * 0.75 + core2 * 1.15) +
+        vec3(1.0) * (core1 * 0.55 + core2 * 0.35) +
+        uColor * gridLine;
+
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.5 + colWave * 0.95 : colWave;
+    } else if (uPreset == 14) {
+      // Live Radial Spectrum (circular Poweramp bass ring + 48 radiating bars)
+      vec2 p = (uv - 0.5) * 2.0;
+      float r = length(p);
+      float ang = atan(p.y, p.x); // -PI .. PI
+      float normAng = abs(ang) / 3.14159265; // symmetric left/right 0..1
+      float barsN = 48.0;
+      float aCoord = normAng * (barsN * 0.5);
+      float barId = floor(aCoord);
+      float aFrac = fract(aCoord);
+      float binU = clamp((barId + 0.5) / (barsN * 0.5), 0.01, 0.99);
+
+      float sampleSpec = texture2D(uAudioTex, vec2(binU, 0.25)).r;
+      float previewSpec =
+        0.14 +
+        0.44 * (0.5 + 0.5 * sin(t * 4.5 + barId * 0.65)) *
+          (0.65 + 0.35 * cos(t * 3.1 - barId * 0.4));
+      float idleRad = mix(previewSpec, 0.02, uAudioIdleFlat);
+      float amp = mix(idleRad, clamp(sampleSpec * 1.15, 0.02, 1.0), uAudioActive);
+
+      float bassBoost = mix(mix(0.05 * sin(t * 4.0), 0.0, uAudioIdleFlat), uAudioBass * 0.12, uAudioActive);
+      float innerR = 0.34 + bassBoost;
+      float outerR = innerR + 0.04 + amp * 0.52;
+      float barGap = step(0.18, aFrac) * step(aFrac, 0.82);
+
+      float inRadialBar = step(innerR, r) * step(r, outerR) * barGap;
+      float innerRing = 1.0 - smoothstep(0.0, 0.032, abs(r - innerR));
+      float innerGlow = exp(-abs(r - innerR) * 14.0) * 0.65;
+      float coreFill = (1.0 - smoothstep(innerR * 0.3, innerR, r)) * (0.16 + bassBoost * 2.5);
+      float tipGlow = (1.0 - smoothstep(0.0, 0.035, abs(r - outerR))) * barGap;
+
+      vec3 ringCol = mix(uColor, uSecondaryColor, normAng);
+      vec3 barCol = mix(uSecondaryColor, uColor, clamp((r - innerR) / max(outerR - innerR, 0.08), 0.0, 1.0));
+
+      vec3 radCol =
+        mix(vec3(0.015, 0.01, 0.04), uSecondaryColor * 0.12, 1.0 - clamp(r, 0.0, 1.0)) +
+        uColor * coreFill +
+        ringCol * (innerRing * 1.55 + innerGlow) +
+        barCol * inRadialBar * (0.95 + uAudioBass * 0.55) +
+        vec3(1.0) * tipGlow * 0.9;
+
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.45 + radCol : radCol;
+    } else if (uPreset == 15) {
+      // Plasma Waves (smooth multi-layer harmonic ribbons reacting to bass/mid/treble)
+      float low = texture2D(uAudioTex, vec2(0.08, 0.25)).r;
+      float mid = texture2D(uAudioTex, vec2(0.38, 0.25)).r;
+      float hi = texture2D(uAudioTex, vec2(0.78, 0.25)).r;
+      float idleGain = mix(0.65, 0.04, uAudioIdleFlat);
+      float gLow = mix(idleGain, 0.25 + low * 1.25, uAudioActive);
+      float gMid = mix(idleGain * 0.85, 0.2 + mid * 1.15, uAudioActive);
+      float gHi = mix(idleGain * 0.7, 0.15 + hi * 1.1, uAudioActive);
+      float waveY = 0.0;
+      float px = uv.x * 6.283185;
+      float y0 = uv.y - 0.5;
+      float w1 = sin(px * 1.5 - t * 2.1) * 0.22 * gLow;
+      float w2 = sin(px * 3.0 + t * 2.9 + cos(px + t)) * 0.15 * gMid;
+      float w3 = sin(px * 5.0 - t * 4.2) * 0.09 * gHi;
+      waveY = w1 + w2;
+      float b1 = exp(-abs(y0 - w1) * 9.0);
+      float b2 = exp(-abs(y0 - w2) * 11.0);
+      float b3 = exp(-abs(y0 - (waveY + w3) * 0.65) * 14.0);
+      vec3 bg = mix(vec3(0.015, 0.01, 0.04), uColor * 0.12, 1.0 - abs(y0) * 1.8);
+      vec3 col =
+        bg +
+        uColor * b1 * (0.9 + uAudioBass * 0.45) +
+        uSecondaryColor * b2 * (0.85 + gMid * 0.45) +
+        mix(uColor, vec3(1.0), 0.55) * b3 * 0.9;
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.42 + col : col;
+    } else if (uPreset == 16) {
+      // Neon Ribbons (stacked glowing stereo oscilloscope ribbon trails)
+      float sampleWave = texture2D(uAudioTex, vec2(clamp(uv.x, 0.01, 0.99), 0.75)).r - 0.5;
+      float previewBase = sin(uv.x * 12.0 - t * 3.6) * 0.14 + sin(uv.x * 23.0 + t * 5.4) * 0.06;
+      float baseAmp = mix(mix(previewBase, 0.0, uAudioIdleFlat), sampleWave * 1.55, uAudioActive);
+      vec3 ribCol = vec3(0.015, 0.01, 0.035);
+      for (int i = 0; i < 4; i++) {
+        float fi = float(i);
+        float phase = fi * 0.55;
+        float offset = (fi - 1.5) * 0.11;
+        float trailWave = mix(
+          mix(sin(uv.x * (10.0 + fi * 2.5) - t * (3.2 + fi * 0.4) + phase) * 0.14, 0.0, uAudioIdleFlat),
+          (texture2D(uAudioTex, vec2(clamp(uv.x + fi * 0.03, 0.01, 0.99), 0.75)).r - 0.5) * (1.5 - fi * 0.22),
+          uAudioActive
+        );
+        float d = abs((uv.y - 0.5) - (trailWave + offset * (0.5 + uAudioBass * 0.8 + baseAmp * 0.2)));
+        float core = 1.0 - smoothstep(0.0, 0.018, d);
+        float glow = exp(-d * 18.0) * 0.55;
+        vec3 c = mix(uColor, uSecondaryColor, fi / 3.0);
+        ribCol += c * (core * 1.25 + glow) + vec3(1.0) * core * 0.3;
+      }
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.45 + ribCol : ribCol;
+    } else if (uPreset == 17) {
+      // Bass Particles (dynamic radial starfield burst synced to kick hits)
+      vec2 p = (uv - 0.5) * 2.0;
+      float idlePulse = mix(0.45 + 0.2 * sin(t * 2.8), 0.08, uAudioIdleFlat);
+      float burst = mix(idlePulse, clamp(0.28 + uAudioBass * 0.95 + uAudioEnergy * 0.55, 0.08, 1.5), uAudioActive);
+      vec3 pCol = mix(vec3(0.015, 0.01, 0.035), uSecondaryColor * 0.15, max(0.0, 1.0 - length(p)));
+      for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        float ang = fi * 2.39996 + t * (0.28 + mod(fi, 3.0) * 0.12);
+        float spd = fract(t * (0.28 + mod(fi, 5.0) * 0.07) + fi * 0.173);
+        float rad = spd * (0.55 + burst * 0.55);
+        vec2 dotPos = vec2(cos(ang), sin(ang)) * rad;
+        float d = length(p - dotPos);
+        float sz = (0.022 + 0.035 * burst) * (1.0 - spd * 0.55);
+        float spark = smoothstep(sz * 1.8, 0.0, d);
+        float trail = exp(-d * 14.0) * (1.0 - spd * 0.4) * 0.4;
+        vec3 c = mix(uColor, uSecondaryColor, fract(fi * 0.27));
+        pCol += c * (spark * 1.4 + trail) + vec3(1.0) * spark * 0.55;
+      }
+      float centerGlow = exp(-length(p) * 3.8) * (0.25 + burst * 0.65);
+      pCol += uColor * centerGlow;
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.45 + pCol : pCol;
+    } else if (uPreset == 18) {
+      // Mirrored VU Meters (crisp stereo LED bars expanding left & right from center)
+      float rows = 10.0;
+      float rowId = floor(uv.y * rows);
+      float rowFrac = fract(uv.y * rows);
+      float rowGap = step(0.18, rowFrac) * step(rowFrac, 0.82);
+      float binU = clamp(abs((rowId + 0.5) / rows * 2.0 - 1.0), 0.02, 0.96);
+      float sampleSpec = texture2D(uAudioTex, vec2(binU, 0.25)).r;
+      float samplePeak = texture2D(uAudioTex, vec2(binU, 0.25)).g;
+      float idleBar = mix(
+        0.18 + 0.48 * (0.5 + 0.5 * sin(t * 3.8 + rowId * 0.7)),
+        0.04,
+        uAudioIdleFlat
+      );
+      float level = mix(idleBar, clamp(sampleSpec * 1.15 + 0.05, 0.04, 1.0), uAudioActive);
+      float peak = mix(idleBar + mix(0.08, 0.0, uAudioIdleFlat), clamp(samplePeak * 1.15 + 0.07, 0.06, 1.0), uAudioActive);
+      float dx = abs(uv.x - 0.5) * 2.0;
+      float segMask = step(0.14, fract(dx * 16.0));
+      float inMeter = step(dx, level) * rowGap * segMask;
+      float peakSeg = (1.0 - smoothstep(0.0, 0.05, abs(dx - peak))) * rowGap;
+      vec3 meterCol = mix(uColor, vec3(0.98, 0.75, 0.14), smoothstep(0.42, 0.72, dx));
+      meterCol = mix(meterCol, uSecondaryColor, smoothstep(0.68, 0.96, dx));
+      vec3 vuBg = vec3(0.02, 0.015, 0.045);
+      vec3 vuCol =
+        vuBg +
+        meterCol * inMeter * (0.95 + uAudioBass * 0.4) +
+        vec3(1.0) * peakSeg * 1.15 +
+        uColor * (1.0 - smoothstep(0.0, 0.02, dx)) * 0.45;
+      outColor = uUseMediaTex > 0.5 ? media.rgb * 0.42 + vuCol : vuCol;
+    } else if (uPreset == 19) {
+      // Milkdrop (.milk) feedback preset canvas texture (with smooth shader fallback)
+      if (uUseMediaTex > 0.5) {
+        outColor = media.rgb;
+      } else {
+        vec2 mp = (uv - 0.5) * 2.0;
+        float mr = length(mp);
+        float ma = atan(mp.y, mp.x);
+        float sw = sin(mr * 10.0 - t * 2.4 + sin(ma * 3.0 + t)) * 0.5 + 0.5;
+        outColor = mix(uSecondaryColor, uColor, sw) * (0.4 + 0.7 * (1.0 - clamp(mr * 0.65, 0.0, 1.0)));
+      }
     } else {
       // Shape Aware Neon (double glowing silhouette trace + traveling energy pulse)
       float outerRim = 1.0 - smoothstep(0.0, 0.032, shapeEdgeDist);
@@ -577,14 +821,75 @@ export const PROJECTION_EFFECT_FRAG = /* glsl */ `
       graded = mix(graded, clamp(vec3(1.0) - graded, 0.0, 1.0), uFxInvert);
     }
 
-    // Crisp glowing selection outline in editor (strictly on selected shapes only)
-    if (uSelected > 0.5) {
-      float selRing = 1.0 - smoothstep(0.0, 0.015, shapeEdgeDist);
-      graded = mix(graded, vec3(0.20, 0.83, 0.60), selRing * 0.95);
+    // Color-tint overlay
+    if (uTintColor.a > 0.005) {
+      vec3 tinted = mix(graded, graded * uTintColor.rgb * 1.35 + uTintColor.rgb * 0.25, uTintColor.a);
+      graded = tinted;
     }
 
-    float finalOpacity = clamp(alpha * feather * uOpacity, 0.0, 1.0);
-    graded *= (1.0 - uBlackout) * feather * uOpacity;
+    // Live visual background removal (Luma key for black/white, Chroma key + despill for colors)
+    float chromaAlpha = 1.0;
+    if (uChromaKey.a > 0.5) {
+      vec3 keySample = clamp(graded, 0.0, 1.0);
+      float tol = clamp(uChromaParams.x, 0.0, 0.98);
+      float soft = max(0.01, uChromaParams.y);
+      float despill = clamp(uChromaExtra.y, 0.0, 1.0);
+      if (uChromaExtra.x > 0.5) {
+        // Luma key: blend luminance with max RGB so bright neon bars/lines stay solid on black BG
+        float sampleLum = dot(keySample, vec3(0.299, 0.587, 0.114));
+        float samplePeak = max(max(keySample.r, keySample.g), keySample.b);
+        float metric = mix(sampleLum, samplePeak, 0.35);
+        float keyLum = dot(uChromaKey.rgb, vec3(0.299, 0.587, 0.114));
+        if (keyLum < 0.5) {
+          chromaAlpha = smoothstep(tol, tol + soft, metric);
+          if (despill > 0.001 && chromaAlpha > 0.001 && chromaAlpha < 0.999) {
+            float lift = mix(1.0, 1.0 / max(0.22, chromaAlpha), despill * 0.65);
+            graded = clamp(graded * lift, 0.0, 2.0);
+          }
+        } else {
+          chromaAlpha = 1.0 - smoothstep(1.0 - tol - soft, 1.0 - tol, metric);
+          if (despill > 0.001 && chromaAlpha > 0.001 && chromaAlpha < 0.999) {
+            vec3 cleaned = max(vec3(0.0), keySample - uChromaKey.rgb * (1.0 - chromaAlpha) * despill * 0.7);
+            graded = mix(graded, cleaned, despill);
+          }
+        }
+      } else {
+        float keyDist = distance(keySample, uChromaKey.rgb);
+        chromaAlpha = smoothstep(tol, tol + soft, keyDist);
+        if (despill > 0.001) {
+          // Spill suppression for green, blue, or red dominant key screens
+          vec3 k = uChromaKey.rgb;
+          if (k.g > k.r + 0.15 && k.g > k.b + 0.15) {
+            float maxRB = max(graded.r, graded.b);
+            if (graded.g > maxRB) graded.g = mix(graded.g, maxRB, despill * 0.85);
+          } else if (k.b > k.r + 0.15 && k.b > k.g + 0.15) {
+            float maxRG = max(graded.r, graded.g);
+            if (graded.b > maxRG) graded.b = mix(graded.b, maxRG, despill * 0.85);
+          } else if (k.r > k.g + 0.15 && k.r > k.b + 0.15) {
+            float maxGB = max(graded.g, graded.b);
+            if (graded.r > maxGB) graded.r = mix(graded.r, maxGB, despill * 0.85);
+          } else if (dot(k, vec3(0.299, 0.587, 0.114)) < 0.2 && chromaAlpha > 0.001 && chromaAlpha < 0.999) {
+            float lift = mix(1.0, 1.0 / max(0.25, chromaAlpha), despill * 0.55);
+            graded = clamp(graded * lift, 0.0, 2.0);
+          }
+        }
+      }
+      if (uChromaExtra.z > 0.5) {
+        chromaAlpha = 1.0 - chromaAlpha;
+      }
+    }
+
+    // Crisp glowing selection outline in editor (applied after keying so green-screen doesn't eat the border)
+    float selRingAlpha = 0.0;
+    if (uSelected > 0.5) {
+      float selRing = 1.0 - smoothstep(0.0, 0.015, shapeEdgeDist);
+      selRingAlpha = selRing * 0.95;
+      graded = mix(graded, vec3(0.20, 0.83, 0.60), selRingAlpha);
+    }
+
+    float effectiveAlpha = max(chromaAlpha, selRingAlpha);
+    float finalOpacity = clamp(alpha * feather * effectiveAlpha * uOpacity, 0.0, 1.0);
+    graded *= (1.0 - uBlackout) * feather * effectiveAlpha * uOpacity;
     gl_FragColor = vec4(graded, finalOpacity);
   }
 `;
@@ -604,6 +909,7 @@ export const KEYSTONE_WARP_FRAG = /* glsl */ `
   uniform vec4 uEdgeFeather; // top, right, bottom, left
   uniform vec3 uWallTint; // white-balance compensation for colored/warm walls
   uniform float uBlackout;
+  uniform float uWhiteout;
   uniform float uShowGrid;
   uniform int uTestPattern; // 0=none, 1=grid, 2=crosshair, 3=color_bars, 4=checkerboard, 5=focus_rings
   uniform float uOverscan; // 0..0.15
@@ -722,6 +1028,10 @@ export const KEYSTONE_WARP_FRAG = /* glsl */ `
       float rings = 1.0 - smoothstep(0.0, 0.015, abs(fract(r * 7.0) - 0.5));
       float dotCenter = 1.0 - smoothstep(0.0, 0.02, r);
       finalRgb = vec3(0.04) + vec3(0.95) * clamp(rings + dotCenter, 0.0, 1.0);
+    }
+
+    if (uWhiteout > 0.5) {
+      finalRgb = vec3(1.0);
     }
 
     gl_FragColor = vec4(finalRgb, 1.0);

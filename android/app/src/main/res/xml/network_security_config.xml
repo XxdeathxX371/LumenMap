@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      LumenMap Studio connects to nearby projectors/phones over direct local LAN
+      HTTP/WebSocket (for example http://192.168.x.x:8080). Android XML does not
+      support RFC1918 CIDR wildcards, so cleartext is permitted while trusting
+      only system certificate authorities (no user-installed certs).
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

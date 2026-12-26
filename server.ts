@@ -5,9 +5,8 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import dgram from 'dgram';
-import dns from 'dns/promises';
-import net from 'net';
 import { WebSocketServer, WebSocket } from 'ws';
+import mediaProxyCore from './server/mediaProxyCore.cjs';
 
 type ClientRole = 'controller' | 'receiver';
 
@@ -15,6 +14,7 @@ interface RoomClient {
   id: string;
   role: ClientRole;
   name: string;
+  screenId?: string;
   connectedAt: string;
   ws: WebSocket;
   isAlive: boolean;
@@ -26,10 +26,32 @@ interface RoomState {
   latestState: unknown | null;
 }
 
-const PORT = Number(process.env.PORT || 3000);
-const ROOM_ID_RE = /^[a-zA-Z0-9_-]{4,32}$/;
+const PORT = Number(process.env.APP_PORT || process.env.DEFAULT_APP_PORT || 3000);
+const ROOM_ID_RE = /^[a-zA-Z0-9_-]{6,32}$/;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_MS = 10_000;
+const ROOM_PIN = (process.env.LUMENMAP_ROOM_PIN || '').trim();
+const ALLOWED_WS_ORIGINS = new Set(
+  (process.env.ALLOWED_WS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+function isOriginAllowed(origin: string | undefined): boolean {
+  if (ALLOWED_WS_ORIGINS.size === 0) return true;
+  if (!origin) return false;
+  return ALLOWED_WS_ORIGINS.has(origin.trim().toLowerCase());
+}
+
+function isRoomPinValid(supplied: string | null): boolean {
+  if (!ROOM_PIN) return true;
+  if (!supplied) return false;
+  const a = Buffer.from(supplied, 'utf8');
+  const b = Buffer.from(ROOM_PIN, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 function sanitizeName(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback;
@@ -446,6 +468,7 @@ async function startServer() {
     const receivers = Array.from(room.receivers.values()).map((r) => ({
       id: r.id,
       name: r.name,
+      screenId: r.screenId,
       connectedAt: r.connectedAt,
     }));
     const msg = {
@@ -501,79 +524,27 @@ async function startServer() {
     }
   });
 
-  const isDisallowedIp = (ip: string): boolean => {
-    if (!net.isIP(ip)) return true;
-    const lower = ip.toLowerCase();
-    if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
-      return true;
-    }
-    const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
-    if (!net.isIPv4(v4)) return false;
-    const [a, b] = v4.split('.').map((n) => parseInt(n, 10));
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  };
-
   app.get('/api/media-proxy', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return res.status(400).json({ error: 'Invalid media URL' });
-    }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return res.status(400).json({ error: 'Only http(s) URLs are allowed' });
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'localhost' || host.endsWith('.local')) {
-      return res.status(403).json({ error: 'Local addresses are blocked' });
-    }
-    try {
-      const records = await dns.lookup(host, { all: true });
-      if (records.length === 0 || records.some((r) => isDisallowedIp(r.address))) {
-        return res.status(403).json({ error: 'Private network addresses are blocked' });
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const result = await mediaProxyCore.executeMediaProxy(rawUrl);
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) {
+        res.setHeader(k, v);
       }
-    } catch {
-      return res.status(400).json({ error: 'Could not resolve host' });
     }
+    if (result.body) {
+      return res.status(result.status).send(result.body);
+    }
+    return res.status(result.status).json(result.json ?? { error: 'Proxy request failed' });
+  });
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 12_000);
-    try {
-      const upstream = await fetch(parsed.toString(), {
-        signal: ac.signal,
-        redirect: 'follow',
-        headers: { 'User-Agent': 'LumenMapStudio/1.0' },
-      });
-      if (!upstream.ok) {
-        return res.status(upstream.status).json({ error: `Upstream HTTP ${upstream.status}` });
-      }
-      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
-      if (!ctype.startsWith('image/') && !ctype.startsWith('video/')) {
-        return res.status(415).json({ error: 'URL did not return an image, GIF, or video' });
-      }
-      const len = Number(upstream.headers.get('content-length') || '0');
-      const MAX_BYTES = 25 * 1024 * 1024;
-      if (len > MAX_BYTES) {
-        return res.status(413).json({ error: 'File exceeds 25 MB limit' });
-      }
-      const arr = Buffer.from(await upstream.arrayBuffer());
-      if (arr.byteLength > MAX_BYTES) {
-        return res.status(413).json({ error: 'File exceeds 25 MB limit' });
-      }
-      res.setHeader('Content-Type', ctype);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.send(arr);
-    } catch {
-      return res.status(502).json({ error: 'Failed to download media' });
-    } finally {
-      clearTimeout(timer);
-    }
+  app.get('/api/online-search', async (req, res) => {
+    const result = await mediaProxyCore.executeOnlineSearch({
+      source: typeof req.query.source === 'string' ? req.query.source : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      url: typeof req.query.url === 'string' ? req.query.url : undefined,
+    });
+    return res.status(result.status).json(result.json ?? { items: [] });
   });
 
   const wss = new WebSocketServer({
@@ -591,10 +562,20 @@ async function startServer() {
       return;
     }
 
+    if (!isOriginAllowed(req.headers.origin)) {
+      ws.close(1008, 'Origin not allowed');
+      return;
+    }
+
     const roomId = parsedUrl.searchParams.get('room') || '';
     const roleParam = parsedUrl.searchParams.get('role') || '';
+    const pinParam = parsedUrl.searchParams.get('pin');
     if (!ROOM_ID_RE.test(roomId)) {
-      ws.close(1008, 'Invalid room ID');
+      ws.close(1008, 'Invalid room ID (6-32 chars)');
+      return;
+    }
+    if (!isRoomPinValid(pinParam)) {
+      ws.close(1008, 'Invalid room PIN');
       return;
     }
     if (roleParam !== 'controller' && roleParam !== 'receiver') {
@@ -670,10 +651,20 @@ async function startServer() {
 
       if (msg.type === 'PROJECTOR_HELLO' && client.role === 'receiver') {
         client.name = sanitizeName(msg.name, client.name);
+        if (typeof (msg as { screenId?: unknown }).screenId === 'string') {
+          client.screenId = sanitizeName((msg as { screenId?: unknown }).screenId, client.id);
+        }
         broadcastRoomStatus(roomId);
         if (room.latestState !== null) {
           safeSend(ws, { type: 'STATE_UPDATE', payload: room.latestState });
         }
+        return;
+      }
+
+      if (msg.type === 'REMOTE_ACTION' && client.role === 'controller') {
+        room.controllers.forEach((c) => {
+          if (c.id !== client.id) safeSend(c.ws, msg);
+        });
         return;
       }
 

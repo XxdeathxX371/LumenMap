@@ -22,9 +22,31 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 const PORT = Number(process.env.RELAY_PORT || process.env.PORT || 8080);
 const WS_PATH = '/ws/projector';
-const ROOM_ID_RE = /^[a-zA-Z0-9_-]{4,32}$/;
+const ROOM_ID_RE = /^[a-zA-Z0-9_-]{6,32}$/;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_MS = 10_000;
+const ROOM_PIN = (process.env.LUMENMAP_ROOM_PIN || '').trim();
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_WS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+function isOriginAllowed(origin) {
+  if (ALLOWED_ORIGINS.size === 0) return true;
+  if (!origin) return false;
+  return ALLOWED_ORIGINS.has(String(origin).trim().toLowerCase());
+}
+
+function isRoomPinValid(supplied) {
+  if (!ROOM_PIN) return true;
+  if (typeof supplied !== 'string' || !supplied) return false;
+  const a = Buffer.from(supplied, 'utf8');
+  const b = Buffer.from(ROOM_PIN, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 /** @type {Map<string, { controllers: Map<string, any>, receivers: Map<string, any>, latestState: any }>} */
 const rooms = new Map();
@@ -106,7 +128,11 @@ function removeClient(roomCode, client) {
 }
 
 const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const reqOrigin = req.headers.origin;
+  if (reqOrigin && ALLOWED_ORIGINS.size > 0 && isOriginAllowed(reqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
   if (req.url === '/health' || req.url === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, activeRooms: rooms.size, port: PORT }));
@@ -138,11 +164,21 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
+  if (!isOriginAllowed(req.headers.origin)) {
+    ws.close(1008, 'Origin not allowed');
+    return;
+  }
+
   const roomCode = parsedUrl.searchParams.get('room') || '';
   const roleParam = parsedUrl.searchParams.get('role') || '';
+  const pinParam = parsedUrl.searchParams.get('pin');
 
   if (!ROOM_ID_RE.test(roomCode)) {
-    ws.close(1008, 'Invalid room code (4-32 chars: letters, numbers, _, -)');
+    ws.close(1008, 'Invalid room code (6-32 chars: letters, numbers, _, -)');
+    return;
+  }
+  if (!isRoomPinValid(pinParam)) {
+    ws.close(1008, 'Invalid room PIN');
     return;
   }
   if (roleParam !== 'controller' && roleParam !== 'receiver') {

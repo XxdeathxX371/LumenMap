@@ -1,4 +1,9 @@
 import { encodeFramesToGifBlob } from './gifEncoder';
+import {
+  isNativeRemoteFetchAvailable,
+  nativeAndroidFetchBlob,
+  nativeAndroidFetchJson,
+} from './nativeProjector';
 
 export type ProjectorPackCategory =
   | 'All Packs'
@@ -41,8 +46,8 @@ export const PROJECTOR_LOOP_PACKS: ProjectorLoopPackItem[] = [
       const cy = h / 2;
       const maxR = Math.hypot(cx, cy) * 0.95;
       for (let i = 0; i < 6; i++) {
-        const p = (t + i / 6) % 1;
-        const r = p * maxR;
+        const p = (((t + i / 6) % 1) + 1) % 1;
+        const r = Math.max(0.01, p * maxR);
         const alpha = Math.sin(p * Math.PI);
         ctx.strokeStyle = i % 2 === 0 ? `rgba(34,211,238,${alpha})` : `rgba(139,124,246,${alpha})`;
         ctx.lineWidth = Math.max(2, w * 0.015 * (1 - p * 0.5));
@@ -189,7 +194,7 @@ export const PROJECTOR_LOOP_PACKS: ProjectorLoopPackItem[] = [
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, w, h);
       for (let i = 0; i < 5; i++) {
-        const p = (t + i / 5) % 1;
+        const p = (((t + i / 5) % 1) + 1) % 1;
         const sc = 0.2 + p * 0.78;
         const bw = w * sc;
         const bh = h * sc;
@@ -200,7 +205,7 @@ export const PROJECTOR_LOOP_PACKS: ProjectorLoopPackItem[] = [
         ctx.beginPath();
         ctx.moveTo(x, y + bh);
         ctx.lineTo(x, y + bw * 0.35);
-        ctx.arc(w / 2, y + bw * 0.35, bw / 2, Math.PI, 0);
+        ctx.arc(w / 2, y + bw * 0.35, Math.max(0.01, bw / 2), Math.PI, 0);
         ctx.lineTo(x + bw, y + bh);
         ctx.stroke();
       }
@@ -354,12 +359,12 @@ export const PROJECTOR_LOOP_PACKS: ProjectorLoopPackItem[] = [
       ctx.fillRect(0, 0, w, h);
       const cx = w / 2;
       const cy = h / 2;
-      const maxR = Math.min(w, h) * 0.44;
+      const maxR = Math.max(0.03, Math.min(w, h) * 0.44);
       ctx.strokeStyle = 'rgba(52,211,153,0.35)';
       ctx.lineWidth = Math.max(1.5, w * 0.008);
       for (let i = 1; i <= 3; i++) {
         ctx.beginPath();
-        ctx.arc(cx, cy, (maxR * i) / 3, 0, TAU);
+        ctx.arc(cx, cy, Math.max(0.01, (maxR * i) / 3), 0, TAU);
         ctx.stroke();
       }
       const ang = t * TAU;
@@ -512,6 +517,7 @@ export interface OnlineProjectorMediaItem {
   sourceLabel: string;
   kind: 'gif' | 'video' | 'image';
   previewUrl: string;
+  posterUrl?: string;
   downloadUrl: string;
   fileName: string;
   sizeBytes?: number;
@@ -529,15 +535,16 @@ const BLOCKED_TITLE_RE = /\b(nsfw|nude|nudity|porn|xxx|stripper|strippers|erotic
 
 export async function searchOnlineProjectorMedia(
   searchText: string,
-  topicId: string,
+  _topicId: string,
   signal?: AbortSignal,
 ): Promise<OnlineProjectorMediaItem[]> {
   const trimmed = searchText.trim();
-  const topic = ONLINE_PROJECTOR_TOPICS.find((t) => t.id === topicId) ?? ONLINE_PROJECTOR_TOPICS[0];
   const safeUserQuery = trimmed.replace(/[()":\\]/g, ' ').trim();
-  const qClause = safeUserQuery
-    ? `(${safeUserQuery.split(/\s+/).slice(0, 5).join(' AND ')})`
-    : topic.query;
+  const terms = safeUserQuery ? safeUserQuery.split(/\s+/).filter(Boolean).slice(0, 4) : [];
+  const qClause =
+    terms.length > 0
+      ? `title:(${terms.join(' AND ')})`
+      : 'title:(vj OR laser OR fractal OR kaleidoscope OR mandala)';
 
   const fullQuery = `${qClause} AND mediatype:(movies OR image) AND format:("Animated GIF")`;
   const searchUrl =
@@ -622,6 +629,7 @@ export async function downloadRemoteMediaFile(urlStr: string): Promise<{
     throw new Error('Only http:// or https:// media URLs are supported.');
   }
 
+  let blob: Blob | null = null;
   let res: Response | null = null;
   try {
     res = await fetch(parsed.toString());
@@ -629,8 +637,17 @@ export async function downloadRemoteMediaFile(urlStr: string): Promise<{
     res = null;
   }
 
+  // Fallback to native Android HTTP bridge when running inside the Capacitor APK against non-CORS hosts
+  if ((!res || !res.ok) && isNativeRemoteFetchAvailable()) {
+    try {
+      blob = await nativeAndroidFetchBlob(parsed.toString());
+    } catch {
+      blob = null;
+    }
+  }
+
   // Fallback to same-origin server proxy when running in web mode against non-CORS hosts (e.g. Wallhaven direct image links)
-  if ((!res || !res.ok) && typeof window !== 'undefined' && !window.LumenMapAndroidBridge) {
+  if (!blob && (!res || !res.ok) && typeof window !== 'undefined' && !window.LumenMapAndroidBridge) {
     const proxyRes = await fetch(`/api/media-proxy?url=${encodeURIComponent(parsed.toString())}`);
     if (proxyRes.ok) {
       res = proxyRes;
@@ -639,11 +656,12 @@ export async function downloadRemoteMediaFile(urlStr: string): Promise<{
     }
   }
 
-  if (!res || !res.ok) {
-    throw new Error(`Download failed (${res ? res.status : 'network error'}).`);
+  if (!blob) {
+    if (!res || !res.ok) {
+      throw new Error(`Download failed (${res ? res.status : 'network error'}).`);
+    }
+    blob = await res.blob();
   }
-
-  const blob = await res.blob();
   const mime = (blob.type || '').toLowerCase();
   const lowerPath = parsed.pathname.toLowerCase();
 
@@ -668,43 +686,140 @@ export async function downloadRemoteMediaFile(urlStr: string): Promise<{
 export async function searchOnlineProjectorMediaSources(
   searchText: string,
   sourceId: string,
-  topicId: string,
+  sourceUrl?: string,
   signal?: AbortSignal,
-): Promise<OnlineProjectorMediaItem[]> {
-  if (sourceId === 'wallhaven') {
-    return searchWallhavenProjectorWallpapers(searchText, signal);
+): Promise<{ items: OnlineProjectorMediaItem[]; message?: string }> {
+  const isNativeAndroid = typeof window !== 'undefined' && Boolean(window.LumenMapAndroidBridge);
+
+  if (typeof window !== 'undefined' && !isNativeAndroid) {
+    let apiJsonError: string | null = null;
+    try {
+      const apiUrl =
+        `/api/online-search?source=${encodeURIComponent(sourceId)}` +
+        `&q=${encodeURIComponent(searchText)}` +
+        (sourceUrl ? `&url=${encodeURIComponent(sourceUrl)}` : '');
+      const res = await fetch(apiUrl, { signal });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('application/json')) {
+        const json = (await res.json()) as {
+          items?: OnlineProjectorMediaItem[];
+          message?: string;
+          error?: string;
+        };
+        if (res.ok) {
+          return {
+            items: Array.isArray(json.items) ? json.items : [],
+            message: json.message,
+          };
+        }
+        apiJsonError = json.error || `Search failed (${res.status})`;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Fall through only when API route does not exist (e.g., Capacitor Android static origin)
+    }
+    if (apiJsonError) {
+      throw new Error(apiJsonError);
+    }
   }
-  if (sourceId === 'unsplash') {
-    return searchUnsplashProjectorWallpapers(searchText, signal);
+
+  const hostLower = (() => {
+    try {
+      return sourceUrl ? new URL(sourceUrl).hostname.toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  })();
+
+  if (sourceId === 'wallhaven' || hostLower.includes('wallhaven.cc')) {
+    return { items: await searchWallhavenProjectorWallpapers(searchText, signal) };
   }
-  return searchOnlineProjectorMedia(searchText, topicId, signal);
+  if (sourceId === 'openverse' || hostLower.includes('openverse.org')) {
+    return { items: await searchOpenverseProjectorMedia(searchText, signal) };
+  }
+  if (sourceId === 'nasa' || hostLower.includes('nasa.gov')) {
+    return { items: await searchNasaProjectorVisuals(searchText, signal) };
+  }
+  if (sourceId === 'wikimedia' || hostLower.includes('wikimedia.org')) {
+    return { items: await searchWikimediaProjectorMedia(searchText, signal) };
+  }
+  if (sourceId === 'archive' || hostLower.includes('archive.org')) {
+    return { items: await searchOnlineProjectorMedia(searchText, 'vj', signal) };
+  }
+  if (sourceId === 'unsplash' || hostLower.includes('unsplash.com') || sourceId === 'pexels' || hostLower.includes('pexels.com')) {
+    return {
+      items: [],
+      message: `${hostLower || sourceId} blocks direct search without login. Switch to Openverse, Wallhaven, or NASA Visuals, or paste a direct image URL above.`,
+    };
+  }
+
+  try {
+    const openverseItems = await searchOpenverseProjectorMedia(searchText, signal);
+    if (openverseItems.length > 0) {
+      return {
+        items: openverseItems,
+        message: sourceUrl ? `Loaded media for "${searchText}" from Openverse fallback` : undefined,
+      };
+    }
+  } catch {}
+
+  try {
+    const wallhavenItems = await searchWallhavenProjectorWallpapers(searchText, signal);
+    if (wallhavenItems.length > 0) {
+      return {
+        items: wallhavenItems,
+        message: sourceUrl ? `Loaded wallpapers for "${searchText}" from Wallhaven fallback` : undefined,
+      };
+    }
+  } catch {}
+
+  return {
+    items: [],
+    message: sourceUrl
+      ? `Open ${hostLower || sourceUrl} in your browser, copy a direct image/GIF/video link, and paste it above.`
+      : 'Open this source in your browser, copy a direct image/GIF/video link, and paste it above.',
+  };
 }
 
 export async function searchWallhavenProjectorWallpapers(
   searchText: string,
   signal?: AbortSignal,
 ): Promise<OnlineProjectorMediaItem[]> {
-  const q = searchText.trim() || 'cyberpunk neon tunnel abstract';
-  const url = `https://wallhaven.cc/api/v1/search?q=${encodeURIComponent(q)}&sorting=random&purity=100`;
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`Wallhaven search failed (${res.status})`);
-  const json = (await res.json()) as {
-    data?: Array<{ id?: string; path?: string; resolution?: string; file_size?: number; file_type?: string }>;
+  const q = searchText.trim() || 'neon abstract tunnel';
+  const url = `https://wallhaven.cc/api/v1/search?q=${encodeURIComponent(q)}&sorting=relevance&purity=100`;
+  type WallhavenPayload = {
+    data?: Array<{
+      id?: string;
+      path?: string;
+      resolution?: string;
+      file_size?: number;
+      thumbs?: { large?: string; original?: string; small?: string };
+    }>;
   };
+  let json: WallhavenPayload;
+  try {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(`Wallhaven search failed (${res.status})`);
+    json = (await res.json()) as WallhavenPayload;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (!isNativeRemoteFetchAvailable()) throw err;
+    json = await nativeAndroidFetchJson<WallhavenPayload>(url, signal);
+  }
   const list = json.data ?? [];
   const items: OnlineProjectorMediaItem[] = [];
   for (const item of list) {
     if (!item.path || !item.id) continue;
-    const path = item.path;
-    const ext = path.split('.').pop() || 'jpg';
+    const fullPath = item.path;
+    const ext = (fullPath.split('.').pop() || 'jpg').toLowerCase();
     const fileName = `wallhaven_${item.id}.${ext}`;
     items.push({
       id: `wh_${item.id}`,
       title: `Wallhaven ${item.resolution || item.id}`,
       sourceLabel: 'Wallhaven',
       kind: ext === 'gif' ? 'gif' : 'image',
-      previewUrl: path,
-      downloadUrl: path,
+      previewUrl: item.thumbs?.large || item.thumbs?.original || fullPath,
+      downloadUrl: fullPath,
       fileName,
       sizeBytes: item.file_size,
     });
@@ -712,32 +827,153 @@ export async function searchWallhavenProjectorWallpapers(
   return items.slice(0, 18);
 }
 
-export async function searchUnsplashProjectorWallpapers(
+export async function searchOpenverseProjectorMedia(
   searchText: string,
   signal?: AbortSignal,
 ): Promise<OnlineProjectorMediaItem[]> {
-  const q = searchText.trim() || 'projection mapping neon abstract';
-  const url = `https://unsplash.com/napi/search/photos?query=${encodeURIComponent(q)}&per_page=15`;
+  const q = searchText.trim() || 'neon abstract laser';
+  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=18`;
   const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`Unsplash search failed (${res.status})`);
+  if (!res.ok) throw new Error(`Openverse search failed (${res.status})`);
   const json = (await res.json()) as {
-    results?: Array<{ id?: string; alt_description?: string; urls?: { regular?: string; full?: string }; user?: { name?: string } }>;
+    results?: Array<{
+      id?: string;
+      title?: string;
+      url?: string;
+      thumbnail?: string;
+      filetype?: string;
+      provider?: string;
+    }>;
   };
-  const results = json.results ?? [];
   const items: OnlineProjectorMediaItem[] = [];
-  for (const r of results) {
-    if (!r.urls?.regular || !r.id) continue;
-    const dlUrl = r.urls.full || r.urls.regular;
-    const title = r.alt_description ? r.alt_description.slice(0, 50) : `Unsplash ${r.user?.name || r.id}`;
+  for (const r of json.results ?? []) {
+    if (!r.id || !r.url || BLOCKED_TITLE_RE.test(r.title || '')) continue;
+    const isGif = r.filetype === 'gif' || /\.gif(\?|$)/i.test(r.url);
+    const ext = (r.filetype || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
     items.push({
-      id: `uns_${r.id}`,
-      title,
-      sourceLabel: 'Unsplash',
-      kind: 'image',
-      previewUrl: r.urls.regular,
-      downloadUrl: dlUrl,
-      fileName: `unsplash_${r.id}.jpg`,
+      id: `ov_${r.id}`,
+      title: (r.title || `Openverse ${r.id}`).slice(0, 54),
+      sourceLabel: r.provider ? `Openverse · ${r.provider}` : 'Openverse',
+      kind: isGif ? 'gif' : 'image',
+      previewUrl: isGif ? r.url : r.thumbnail || r.url,
+      downloadUrl: r.url,
+      fileName: `openverse_${r.id.slice(0, 12)}.${ext}`,
     });
+  }
+  return items.slice(0, 18);
+}
+
+export async function searchNasaProjectorVisuals(
+  searchText: string,
+  signal?: AbortSignal,
+): Promise<OnlineProjectorMediaItem[]> {
+  const q = searchText.trim() || 'nebula galaxy';
+  const url = `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=image`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`NASA search failed (${res.status})`);
+  const json = (await res.json()) as {
+    collection?: {
+      items?: Array<{
+        data?: Array<{ nasa_id?: string; title?: string }>;
+        links?: Array<{ href?: string }>;
+      }>;
+    };
+  };
+  const items: OnlineProjectorMediaItem[] = [];
+  for (const entry of json.collection?.items ?? []) {
+    const meta = entry.data?.[0];
+    const link = entry.links?.find((l) => l.href) ?? entry.links?.[0];
+    if (!meta?.nasa_id || !link?.href) continue;
+    items.push({
+      id: `nasa_${meta.nasa_id}`,
+      title: (meta.title || meta.nasa_id).slice(0, 54),
+      sourceLabel: 'NASA Visuals',
+      kind: 'image',
+      previewUrl: link.href,
+      downloadUrl: link.href.replace(/~thumb\./i, '~orig.').replace(/~medium\./i, '~large.'),
+      fileName: `nasa_${meta.nasa_id.replace(/[^a-zA-Z0-9_-]+/g, '_')}.jpg`,
+    });
+    if (items.length >= 18) break;
+  }
+  return items;
+}
+
+export async function searchWikimediaProjectorMedia(
+  searchText: string,
+  signal?: AbortSignal,
+): Promise<OnlineProjectorMediaItem[]> {
+  const q = searchText.trim() || 'fractal animation gif';
+  const items: OnlineProjectorMediaItem[] = [];
+  try {
+    const url =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=18` +
+      `&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=480&format=json&origin=*`;
+    const res = await fetch(url, { signal });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        error?: { code?: string };
+        query?: {
+          pages?: Record<
+            string,
+            {
+              pageid?: number;
+              title?: string;
+              imageinfo?: Array<{ url?: string; thumburl?: string; mime?: string; size?: number }>;
+            }
+          >;
+        };
+      };
+      if (!json.error) {
+        const pages = Object.values(json.query?.pages ?? {});
+        for (const p of pages) {
+          const info = p.imageinfo?.[0];
+          if (!info?.url || !p.pageid) continue;
+          if (info.mime && !info.mime.startsWith('image/')) continue;
+          const title = (p.title || '').replace(/^File:/i, '').replace(/\.[^.]+$/, '').slice(0, 54);
+          if (BLOCKED_TITLE_RE.test(title)) continue;
+          const isGif = info.mime === 'image/gif' || /\.gif(\?|$)/i.test(info.url);
+          const extMatch = info.url.match(/\.([a-z0-9]{2,5})(?:$|\?)/i);
+          const ext = extMatch ? extMatch[1].toLowerCase() : isGif ? 'gif' : 'jpg';
+          items.push({
+            id: `wm_${p.pageid}`,
+            title: title || `Wikimedia ${p.pageid}`,
+            sourceLabel: 'Wikimedia Commons',
+            kind: isGif ? 'gif' : 'image',
+            previewUrl: isGif ? info.url : info.thumburl || info.url,
+            downloadUrl: info.url,
+            fileName: `wikimedia_${p.pageid}.${ext}`,
+            sizeBytes: info.size,
+          });
+        }
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+  if (items.length === 0) {
+    const ovRes = await fetch(
+      `https://api.openverse.org/v1/images/?source=wikimedia&extension=gif&q=${encodeURIComponent(searchText.trim() || 'fractal')}&page_size=18`,
+      { signal },
+    );
+    if (ovRes.ok) {
+      const ovJson = (await ovRes.json()) as {
+        results?: Array<{ id?: string; title?: string; url?: string; thumbnail?: string; filetype?: string }>;
+      };
+      for (const r of ovJson.results ?? []) {
+        if (!r.id || !r.url || BLOCKED_TITLE_RE.test(r.title || '')) continue;
+        const isGif = r.filetype === 'gif' || /\.gif(\?|$)/i.test(r.url);
+        items.push({
+          id: `wm_ov_${r.id}`,
+          title: (r.title || `Wikimedia ${r.id}`).slice(0, 54),
+          sourceLabel: 'Wikimedia Commons',
+          kind: isGif ? 'gif' : 'image',
+          previewUrl: isGif ? r.url : r.thumbnail || r.url,
+          downloadUrl: r.url,
+          fileName: `wikimedia_${r.id.slice(0, 12)}.${isGif ? 'gif' : 'jpg'}`,
+        });
+      }
+    }
   }
   return items.slice(0, 18);
 }

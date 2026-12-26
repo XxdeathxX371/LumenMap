@@ -19,6 +19,7 @@ interface SplitKeystonePackProps {
   onShowKeystonePack: () => void;
   onExitSplit: () => void;
   onChangeKeystonePackPos: (pos?: { x: number; y: number }) => void;
+  editorBottomClearance?: number;
 }
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5);
@@ -39,6 +40,7 @@ export const SplitKeystonePack: React.FC<SplitKeystonePackProps> = ({
   onShowKeystonePack,
   onExitSplit,
   onChangeKeystonePackPos,
+  editorBottomClearance = 156,
 }) => {
   const pillRef = useRef<HTMLDivElement | null>(null);
   const [pillSize, setPillSize] = useState<{ w: number; h: number }>({ w: 230, h: 48 });
@@ -111,16 +113,19 @@ export const SplitKeystonePack: React.FC<SplitKeystonePackProps> = ({
   // Smart default location inside projector pane when user has not dragged yet
   const defaultNorm = useMemo(() => {
     const bottomDockClearance =
-      geom.projScreenYTop + geom.projH > stageSize.h - 92 ? 92 : 12;
+      geom.projScreenYTop + geom.projH > stageSize.h - Math.max(92, editorBottomClearance)
+        ? editorBottomClearance
+        : 12;
+    const topHudClearance = geom.projScreenYTop < 56 && geom.projH > 130 ? 58 : geom.projH > 120 ? 28 : 0;
     const preferredTop = Math.max(
-      minY + (geom.projH > 120 ? 28 : 0),
+      minY + topHudClearance,
       Math.min(maxY, geom.projScreenYTop + geom.projH - effPillH - bottomDockClearance),
     );
     return {
       x: 0.5,
       y: spanY > 1 ? clamp01((preferredTop - minY) / spanY) : 0.8,
     };
-  }, [geom.projScreenYTop, geom.projH, stageSize.h, minY, maxY, effPillH, spanY]);
+  }, [geom.projScreenYTop, geom.projH, stageSize.h, minY, maxY, effPillH, spanY, editorBottomClearance]);
 
   const activeNorm = dragNorm ?? (keystonePackPos ? { x: clamp01(keystonePackPos.x), y: clamp01(keystonePackPos.y) } : defaultNorm);
   const leftPx = Math.round(minX + spanX * activeNorm.x);

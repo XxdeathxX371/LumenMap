@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ProjectData } from '../types/studio';
 import { RecentProjectEntry } from './HomeScreen';
+import { QuickLayoutMiniPreview } from './QuickLayoutManagerModal';
 
 type SortOption = 'newest' | 'oldest' | 'name' | 'shapes';
 
@@ -202,7 +203,7 @@ export const SavedProjectsModal: React.FC<SavedProjectsModalProps> = ({
       />
 
       <div
-        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#242136] shadow-2xl"
+        className="flex max-h-[min(86dvh,calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-24px))] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#242136] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -443,20 +444,28 @@ export const SavedProjectsModal: React.FC<SavedProjectsModalProps> = ({
                               onOpenProject(entry);
                               onClose();
                             }}
-                            className="block w-full text-left group"
+                            className="flex w-full items-center gap-3 text-left group"
                           >
-                            <div className="truncate text-sm font-bold text-white transition-colors group-hover:text-[#34D399]">
-                              {entry.name}
+                            <div className="h-12 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0f0d1a]">
+                              <QuickLayoutMiniPreview
+                                shapes={entry.data.shapes}
+                                className="h-full w-full"
+                              />
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#948FB0] tabular-nums">
-                              <span className="inline-flex items-center gap-1">
-                                <Layers className="h-3 w-3" />
-                                {entry.shapeCount} shape{entry.shapeCount === 1 ? '' : 's'} · {sceneCount} scene{sceneCount === 1 ? '' : 's'}
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <Clock className="h-3 w-3" />
-                                {formatUpdatedDate(entry.updatedAt)}
-                              </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-bold text-white transition-colors group-hover:text-[#34D399]">
+                                {entry.name}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#948FB0] tabular-nums">
+                                <span className="inline-flex items-center gap-1">
+                                  <Layers className="h-3 w-3" />
+                                  {entry.shapeCount} shape{entry.shapeCount === 1 ? '' : 's'} · {sceneCount} scene{sceneCount === 1 ? '' : 's'}
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="h-3 w-3" />
+                                  {formatUpdatedDate(entry.updatedAt)}
+                                </span>
+                              </div>
                             </div>
                           </button>
                         )}

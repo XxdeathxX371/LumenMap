@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   Copy,
   Eye,
@@ -27,6 +28,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Scissors,
   Search,
   SlidersHorizontal,
   Spline,
@@ -46,6 +48,7 @@ import {
   convertQuadToOutline,
   getOutlineCenteredLocalPoints,
   getShapeLocalCorners,
+  getStraightenPatch,
   isConvexQuad,
   localToScreen,
   resetOutlineToQuad,
@@ -54,7 +57,7 @@ import {
 } from '../utils/stageProjection';
 import { ShapeMiniMapThumb, useSceneMiniMapData } from './ShapeMiniMapThumb';
 
-type ActiveToolPanel = 'none' | 'round' | 'point' | 'bend' | 'flip';
+type ActiveToolPanel = 'none' | 'round' | 'point' | 'bend' | 'flip' | 'bg_remove';
 
 interface CanvasMappingOverlayProps {
   shapes: MappedShape[];
@@ -82,10 +85,15 @@ interface CanvasMappingOverlayProps {
   onBatchDeleteShapes?: (ids: string[]) => void;
   onOpenAddSheet: () => void;
   onOpenSelectVisual: () => void;
+  onOpenBgRemover?: (shape: MappedShape) => void;
+  bgKeyChecker?: boolean;
+  onToggleBgKeyChecker?: () => void;
   onOpenInspector: () => void;
   hideBottomDock?: boolean;
   isSplitMode?: boolean;
   autoHideDock?: boolean;
+  bottomDockHidden?: boolean;
+  onToggleBottomDockHidden?: () => void;
   boundsClassName?: string;
   boundsStyle?: React.CSSProperties;
 }
@@ -100,7 +108,15 @@ const CORNER_BASE: Record<keyof CornerPins, Vec2> = {
 
 type SnapLockState =
   | { kind: 'corner'; x: number; y: number }
-  | { kind: 'axis'; x: number; y: number; axisX?: number; axisY?: number }
+  | {
+      kind: 'axis';
+      x: number;
+      y: number;
+      axisX?: number;
+      axisY?: number;
+      refX?: Vec2;
+      refY?: Vec2;
+    }
   | null;
 
 interface MarqueeState {
@@ -201,15 +217,20 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
   onBatchDeleteShapes,
   onOpenAddSheet,
   onOpenSelectVisual,
+  onOpenBgRemover,
+  bgKeyChecker = false,
+  onToggleBgKeyChecker,
   onOpenInspector,
   hideBottomDock = false,
   isSplitMode = false,
   autoHideDock = false,
+  bottomDockHidden,
+  onToggleBottomDockHidden,
   boundsClassName = 'inset-0',
   boundsStyle,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ w: 800, h: 600 });
+  const [size, setSize] = useState({ w: 800, h: 600, top: 0 });
   const [activeTool, setActiveTool] = useState<ActiveToolPanel>('none');
   const [selectedVertexIdx, setSelectedVertexIdx] = useState<number | null>(null);
   const [selectedCurveHandle, setSelectedCurveHandle] = useState<{ edge: keyof EdgeCurves; which: 'c1' | 'c2' } | null>(null);
@@ -218,9 +239,21 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
   const [dragGuidePos, setDragGuidePos] = useState<Vec2 | null>(null);
   const [snapLock, setSnapLock] = useState<SnapLockState>(null);
   const lastSnapKeyRef = useRef<string | null>(null);
+  const [popPulse, setPopPulse] = useState<{ x: number; y: number; key: number } | null>(null);
+  const popPulseTimerRef = useRef<number>(0);
+  const prevShapeCountRef = useRef<number>(shapes.length);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [panMode, setPanMode] = useState(false);
   const [dockRevealed, setDockRevealed] = useState(false);
+  const [localBottomDockHidden, setLocalBottomDockHidden] = useState(false);
+  const isBottomDockHidden = bottomDockHidden ?? localBottomDockHidden;
+  const toggleBottomDockHidden = () => {
+    if (onToggleBottomDockHidden) {
+      onToggleBottomDockHidden();
+    } else {
+      setLocalBottomDockHidden((v) => !v);
+    }
+  };
   const [layersMenuOpen, setLayersMenuOpen] = useState(false);
   const [layersPanelWidthPct, setLayersPanelWidthPct] = useState(76);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
@@ -232,6 +265,14 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
   const [folderPickerShapeId, setFolderPickerShapeId] = useState<string | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [pickMode, setPickMode] = useState(false);
+  const [editorCollapsed, setEditorCollapsed] = useState(false);
+  const [topToolsHidden, setTopToolsHidden] = useState(false);
+  useEffect(() => {
+    setEditorCollapsed(false);
+  }, [selectedShapeId]);
+  useEffect(() => {
+    return () => window.clearTimeout(popPulseTimerRef.current);
+  }, []);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkAction, setConfirmBulkAction] = useState<{
     kind: 'delete' | 'duplicate';
@@ -240,6 +281,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const marqueeRef = useRef<MarqueeState | null>(null);
   const layersMenuRef = useRef<HTMLDivElement | null>(null);
+  const bottomDockRef = useRef<HTMLDivElement | null>(null);
   const zoomAnimRef = useRef<number>(0);
   const zoomTargetRef = useRef<EditorViewZoom>(viewZoom);
 
@@ -255,6 +297,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     return () => window.removeEventListener('pointerdown', onOutside, true);
   }, [layersMenuOpen]);
   const didRecordDragRef = useRef(false);
+  const shapePointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const sliderArmedRef = useRef(true);
   const viewZoomRef = useRef(viewZoom);
   viewZoomRef.current = viewZoom;
@@ -347,8 +390,18 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     applyZoomAtScreenPoint(z, size.w * 0.5, size.h * 0.5, false);
   };
 
+  const cornerLongPressRef = useRef<number>(0);
+  const lastCornerPinTapRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const dragRef = useRef<
-    | { kind: 'corner'; key: keyof CornerPins }
+    | {
+        kind: 'corner';
+        key: keyof CornerPins;
+        startScreen?: Vec2;
+        startOffset?: Vec2;
+        fineMode?: boolean;
+        fineAnchorScreen?: Vec2;
+        fineAnchorOffset?: Vec2;
+      }
     | { kind: 'vertex'; index: number }
     | { kind: 'bezier'; edge: keyof EdgeCurves; which: 'c1' | 'c2' }
     | { kind: 'move'; startWorld: Vec2; basePos: Vec2 }
@@ -384,12 +437,17 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => setSize({ w: Math.max(el.clientWidth, 1), h: Math.max(el.clientHeight, 1) });
+    const update = () =>
+      setSize({
+        w: Math.max(el.clientWidth, 1),
+        h: Math.max(el.clientHeight, 1),
+        top: Math.max(0, el.offsetTop),
+      });
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [boundsClassName, boundsStyle, isSplitMode]);
 
   // Mouse-wheel zoom, two-finger pinch zoom/pan, and empty-space drag pan on parent stage host
   useEffect(() => {
@@ -410,6 +468,10 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       basePan: Vec2;
       moved: boolean;
     } | null = null;
+    let lastEmptyTapAt = 0;
+    let lastTwoFingerAt = 0;
+    let twoFingerStartAt = 0;
+    let twoFingerMoved = false;
 
     const isInsideBounds = (clientX: number, clientY: number) => {
       const box = containerRef.current?.getBoundingClientRect();
@@ -462,15 +524,20 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
           baseZoom: viewZoomRef.current.zoom,
           basePan: { ...viewZoomRef.current.pan },
         };
+        twoFingerStartAt = performance.now();
+        twoFingerMoved = false;
         panDrag = null;
         return;
       }
       if (pointers.size === 1) {
+        const now = performance.now();
+        if (now - lastEmptyTapAt < 280) {
+          animateZoomTo({ zoom: 1, pan: { x: 0, y: 0 } });
+          lastEmptyTapAt = 0;
+        } else {
+          lastEmptyTapAt = now;
+        }
         const cur = viewZoomRef.current;
-        // ONLY pan the canvas if:
-        // 1. Pan mode (hand tool) is explicitly toggled on, OR
-        // 2. Middle mouse button (e.button === 1)
-        // NEVER start panDrag on single touches when in select/edit mode!
         if (!settings.lockCanvasPan && (panMode || e.button === 1)) {
           panDrag = {
             pointerId: e.pointerId,
@@ -503,7 +570,9 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         const curPinch = pinchStart;
         const pts = Array.from(pointers.values());
         const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        if (Math.abs(dist - curPinch.dist) > 8) twoFingerMoved = true;
         const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+        if (Math.hypot(mid.x - curPinch.mid.x, mid.y - curPinch.mid.y) > 8) twoFingerMoved = true;
         const nextZoom = Math.max(0.35, Math.min(3.0, +(curPinch.baseZoom * (dist / curPinch.dist)).toFixed(3)));
         const ratio = nextZoom / Math.max(curPinch.baseZoom, 0.01);
         const mx = curPinch.mid.x - rect.left;
@@ -543,6 +612,15 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
+      if (pointers.size === 2 && !twoFingerMoved && performance.now() - twoFingerStartAt < 260) {
+        const now = performance.now();
+        if (now - lastTwoFingerAt < 380 && canUndo) {
+          onUndo();
+          lastTwoFingerAt = 0;
+        } else {
+          lastTwoFingerAt = now;
+        }
+      }
       pointers.delete(e.pointerId);
       if (pointers.size < 2) pinchStart = null;
       if (panDrag && panDrag.pointerId === e.pointerId) panDrag = null;
@@ -660,6 +738,34 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
 
   const selectedIdSet = useMemo(() => new Set(effectiveSelectedIds), [effectiveSelectedIds]);
   const isMultiSelected = effectiveSelectedIds.length >= 2;
+
+  // Expose live bottom editor dock + contextual bar height so toasts/banners/split-controls clear it accurately
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    const dockShowing = !hideBottomDock && !isBottomDockHidden && (!autoHideDock || dockRevealed);
+    const el = dockShowing ? bottomDockRef.current : null;
+    if (!el) {
+      document.documentElement.style.setProperty('--lumen-editor-bottom-h', hideBottomDock ? '0px' : '56px');
+      return () => {
+        document.documentElement.style.setProperty('--lumen-editor-bottom-h', '0px');
+      };
+    }
+    const syncBottomHeight = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        document.documentElement.style.setProperty('--lumen-editor-bottom-h', `${Math.ceil(rect.height)}px`);
+      }
+    };
+    syncBottomHeight();
+    const ro = new ResizeObserver(syncBottomHeight);
+    ro.observe(el);
+    window.addEventListener('resize', syncBottomHeight);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncBottomHeight);
+      document.documentElement.style.setProperty('--lumen-editor-bottom-h', '0px');
+    };
+  }, [hideBottomDock, isBottomDockHidden, autoHideDock, dockRevealed, editorCollapsed, activeTool, pickMode, isMultiSelected, selectedShapeId]);
 
   useEffect(() => {
     onSelectedIdsChange?.(effectiveSelectedIds);
@@ -787,6 +893,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     }
     setSelectedIds([]);
     onSelectShape(id);
+    setEditorCollapsed(false);
   };
 
   // Reset contextual vertex selection when shape changes
@@ -799,6 +906,20 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     () => buildProjectorCamera(projector, size.w, size.h, viewZoom),
     [projector, size.h, size.w, viewZoom],
   );
+
+  // Trigger a crisp shape-add pop ring whenever new shapes are added
+  useEffect(() => {
+    if (shapes.length > prevShapeCountRef.current) {
+      const added = shapes[shapes.length - 1];
+      if (added) {
+        const pt = localToScreen({ x: 0, y: 0 }, added, camera, size.w, size.h);
+        setPopPulse({ x: pt.x, y: pt.y, key: Date.now() });
+        window.clearTimeout(popPulseTimerRef.current);
+        popPulseTimerRef.current = window.setTimeout(() => setPopPulse(null), 320);
+      }
+    }
+    prevShapeCountRef.current = shapes.length;
+  }, [shapes, camera, size.h, size.w]);
 
   // Projected screen-space vertices for the active shape
   const projected = useMemo(() => {
@@ -1027,17 +1148,25 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         }
 
         if (!snappedToCorner && isGridSnap) {
-          dx = Math.round(dx / step) * step;
-          dy = Math.round(dy / step) * step;
+          const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
+          // Snap delta in screen pixel increments matching the visible stage grid
+          const originWorld = screenToWorldZ0(0, 0, camera, rect.width, rect.height);
+          const gridWorld = screenToWorldZ0(gridStepPx, gridStepPx, camera, rect.width, rect.height);
+          const worldStepX = Math.max(0.01, Math.abs(gridWorld.x - originWorld.x));
+          const worldStepY = Math.max(0.01, Math.abs(gridWorld.y - originWorld.y));
+          dx = Math.round(dx / worldStepX) * worldStepX;
+          dy = Math.round(dy / worldStepY) * worldStepY;
         }
         triggerSnapFeedback(snappedToCorner ? snapKey : null);
         setSnapLock(snappedToCorner && snapPt ? { kind: 'corner', x: snapPt.x, y: snapPt.y } : null);
-        const digits = snappedToCorner ? 4 : 3;
+        const digits = snappedToCorner || isGridSnap ? 4 : 3;
         didRecordDragRef.current = true;
         setDragInfo(
           snappedToCorner
             ? `Group Snapped (${drag.items.length})`
-            : `Move ${drag.items.length} shapes (${dx.toFixed(2)}, ${dy.toFixed(2)})`,
+            : isGridSnap
+              ? `Grid (${dx.toFixed(2)}, ${dy.toFixed(2)})`
+              : `Move ${drag.items.length} shapes (${dx.toFixed(2)}, ${dy.toFixed(2)})`,
         );
         applyBatchTransforms(
           drag.items.map((it) => ({
@@ -1119,18 +1248,56 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       if (!selectedShape) return;
 
       if (drag.kind === 'corner') {
+        if (!drag.fineMode && drag.startScreen && Math.hypot(sx - drag.startScreen.x, sy - drag.startScreen.y) > 6) {
+          window.clearTimeout(cornerLongPressRef.current);
+          cornerLongPressRef.current = 0;
+        }
+        if (drag.fineMode) {
+          const anchorS = drag.fineAnchorScreen ?? { x: sx, y: sy };
+          const anchorO = drag.fineAnchorOffset ?? selectedShape.cornerWarp[drag.key];
+          const fineFactor = 0.28;
+          const baseLocal = screenToLocal(anchorS.x, anchorS.y, selectedShape, camera, rect.width, rect.height);
+          const curLocal = screenToLocal(sx, sy, selectedShape, camera, rect.width, rect.height);
+          if (!baseLocal || !curLocal) return;
+          const ox = +Math.max(-2.5, Math.min(2.5, anchorO.x + (curLocal.x - baseLocal.x) * fineFactor)).toFixed(4);
+          const oy = +Math.max(-2.5, Math.min(2.5, anchorO.y + (curLocal.y - baseLocal.y) * fineFactor)).toFixed(4);
+          if (!Number.isFinite(ox) || !Number.isFinite(oy)) return;
+          const nextWarp: CornerPins = { ...selectedShape.cornerWarp, [drag.key]: { x: ox, y: oy } };
+          const candidateCorners = getShapeLocalCorners({ ...selectedShape, cornerWarp: nextWarp });
+          if (!isConvexQuad([candidateCorners.tl, candidateCorners.tr, candidateCorners.br, candidateCorners.bl], 0.005)) {
+            setDragInfo('Keep corners uncrossed');
+            return;
+          }
+          didRecordDragRef.current = true;
+          setDragGuidePos({ x: sx, y: sy });
+          setDragInfo(`Fine ${drag.key.toUpperCase()} (${ox.toFixed(3)}, ${oy.toFixed(3)})`);
+          onUpdateShape(selectedShape.id, { cornerWarp: nextWarp }, shouldRecord);
+          return;
+        }
+
+        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
+        const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
+        const axisThreshold = isTouch ? 12 : 9;
+
         let snappedToCorner = false;
         let snappedAxis = false;
+        let gridSnapped = false;
         let snapKey: string | null = null;
         let axisX: number | undefined;
         let axisY: number | undefined;
+        let refX: Vec2 | undefined;
+        let refY: Vec2 | undefined;
+
+        const targets = settings.snapCorners
+          ? collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height)
+          : [];
+
         if (settings.snapCorners) {
-          const targets = collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height);
           let bestDist = cornerSnapRadius;
           let snapX = sx;
           let snapY = sy;
 
-          // Magnetic corner/vertex snap to ALL neighboring shapes (quads + outlines)
+          // 1) Magnetic corner/vertex weld to neighboring shapes
           for (const t of targets) {
             const d = Math.hypot(sx - t.x, sy - t.y);
             if (d < bestDist) {
@@ -1142,51 +1309,93 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
             }
           }
 
-          // Secondary alignment: stage center axes & neighbor X/Y lines
+          // 2) Independent X & Y straight-edge alignment:
+          //    same-shape sibling corners (straight 0°/90° edges), neighboring shapes, and stage centerlines
           if (!snappedToCorner) {
-            const centerThreshold = 10;
-            if (Math.abs(sx - rect.width * 0.5) < centerThreshold) {
-              snapX = rect.width * 0.5;
-              axisX = snapX;
-              snappedAxis = true;
-              snapKey = 'axis_cx';
+            const axisCandidates: Array<{ x: number; y: number; priority: number; id: string; hasRef: boolean }> = [
+              { x: rect.width * 0.5, y: rect.height * 0.5, priority: 1, id: 'stage_center', hasRef: false },
+            ];
+            const ownCorners = getShapeLocalCorners(selectedShape);
+            for (const k of CORNER_KEYS) {
+              if (k === drag.key) continue;
+              const sp = localToScreen(ownCorners[k], selectedShape, camera, rect.width, rect.height);
+              axisCandidates.push({ x: sp.x, y: sp.y, priority: 0, id: `self_${k}`, hasRef: true });
             }
-            if (Math.abs(sy - rect.height * 0.5) < centerThreshold) {
-              snapY = rect.height * 0.5;
-              axisY = snapY;
+            for (const t of targets) {
+              axisCandidates.push({ x: t.x, y: t.y, priority: 1.5, id: t.id, hasRef: true });
+            }
+
+            let bestScoreX = axisThreshold + 10;
+            let bestCandX: (typeof axisCandidates)[number] | null = null;
+            let bestScoreY = axisThreshold + 10;
+            let bestCandY: (typeof axisCandidates)[number] | null = null;
+
+            for (const c of axisCandidates) {
+              const dx = Math.abs(sx - c.x);
+              if (dx <= axisThreshold) {
+                const score = dx + c.priority;
+                if (score < bestScoreX) {
+                  bestScoreX = score;
+                  bestCandX = c;
+                }
+              }
+              const dy = Math.abs(sy - c.y);
+              if (dy <= axisThreshold) {
+                const score = dy + c.priority;
+                if (score < bestScoreY) {
+                  bestScoreY = score;
+                  bestCandY = c;
+                }
+              }
+            }
+
+            if (bestCandX) {
+              snapX = bestCandX.x;
+              axisX = snapX;
+              refX = bestCandX.hasRef ? { x: bestCandX.x, y: bestCandX.y } : undefined;
               snappedAxis = true;
-              snapKey = snapKey ? `${snapKey}_cy` : 'axis_cy';
+              snapKey = `ax_${bestCandX.id}`;
+            }
+            if (bestCandY) {
+              snapY = bestCandY.y;
+              axisY = snapY;
+              refY = bestCandY.hasRef ? { x: bestCandY.x, y: bestCandY.y } : undefined;
+              snappedAxis = true;
+              snapKey = snapKey ? `${snapKey}_ay_${bestCandY.id}` : `ay_${bestCandY.id}`;
             }
           }
           sx = snapX;
           sy = snapY;
         }
 
-        triggerSnapFeedback(snappedToCorner ? snapKey : null);
+        // 3) True screen-grid snapping on any unaligned axis (never overrides a corner weld or X/Y axis lock)
+        if (!snappedToCorner && isGridSnap) {
+          if (axisX === undefined) {
+            sx = Math.round(sx / gridStepPx) * gridStepPx;
+            gridSnapped = true;
+          }
+          if (axisY === undefined) {
+            sy = Math.round(sy / gridStepPx) * gridStepPx;
+            gridSnapped = true;
+          }
+        }
+
+        triggerSnapFeedback(snappedToCorner || snappedAxis ? snapKey : null);
         setSnapLock(
           snappedToCorner
             ? { kind: 'corner', x: sx, y: sy }
             : snappedAxis
-              ? { kind: 'axis', x: sx, y: sy, axisX, axisY }
+              ? { kind: 'axis', x: sx, y: sy, axisX, axisY, refX, refY }
               : null,
         );
 
         const local = screenToLocal(sx, sy, selectedShape, camera, rect.width, rect.height);
         if (!local) return;
         const base = CORNER_BASE[drag.key];
-        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
-        const gridPx = settings.snapGridSize ?? 16;
-        const snap = isGridSnap ? (gridPx <= 8 ? 0.025 : gridPx <= 16 ? 0.05 : 0.1) : 0;
-        let ox = local.x - base.x;
-        let oy = local.y - base.y;
-        // Never quantize away an exact neighbor corner weld!
-        if (!snappedToCorner && snap > 0) {
-          ox = Math.round(ox / snap) * snap;
-          oy = Math.round(oy / snap) * snap;
-        }
-        const digits = snappedToCorner ? 4 : 3;
-        ox = +Math.max(-2.5, Math.min(2.5, ox)).toFixed(digits);
-        oy = +Math.max(-2.5, Math.min(2.5, oy)).toFixed(digits);
+        const snappedAny = snappedToCorner || snappedAxis || gridSnapped;
+        const digits = snappedAny ? 4 : 3;
+        const ox = +Math.max(-2.5, Math.min(2.5, local.x - base.x)).toFixed(digits);
+        const oy = +Math.max(-2.5, Math.min(2.5, local.y - base.y)).toFixed(digits);
         if (!Number.isFinite(ox) || !Number.isFinite(oy)) return;
         const nextWarp: CornerPins = {
           ...selectedShape.cornerWarp,
@@ -1205,9 +1414,15 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         setDragInfo(
           snappedToCorner
             ? 'Corner Snapped'
-            : snappedAxis
-              ? 'Aligned'
-              : `${drag.key.toUpperCase()} (${ox.toFixed(2)}, ${oy.toFixed(2)})`,
+            : axisX !== undefined && axisY !== undefined
+              ? 'Straight (X & Y)'
+              : axisX !== undefined
+                ? 'Vertical Aligned'
+                : axisY !== undefined
+                  ? 'Horizontal Level'
+                  : gridSnapped
+                    ? `Grid (${Math.round(sx)}, ${Math.round(sy)})`
+                    : `${drag.key.toUpperCase()} (${ox.toFixed(2)}, ${oy.toFixed(2)})`,
         );
         onUpdateShape(
           selectedShape.id,
@@ -1252,13 +1467,28 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
       }
 
       if (drag.kind === 'vertex' && selectedShape.outlinePoints) {
+        const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
+        const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
+        const axisThreshold = isTouch ? 12 : 9;
+
         let snappedToCorner = false;
+        let snappedAxis = false;
+        let gridSnapped = false;
         let snapKey: string | null = null;
+        let axisX: number | undefined;
+        let axisY: number | undefined;
+        let refX: Vec2 | undefined;
+        let refY: Vec2 | undefined;
+
+        const centered = getOutlineCenteredLocalPoints(selectedShape.outlinePoints);
+
         if (settings.snapCorners) {
           const targets = collectNeighborScreenPoints(new Set([selectedShape.id]), rect.width, rect.height);
           let bestDist = cornerSnapRadius;
           let snapX = sx;
           let snapY = sy;
+
+          // 1) Magnetic weld to neighboring shapes' corners/points
           for (const t of targets) {
             const d = Math.hypot(sx - t.x, sy - t.y);
             if (d < bestDist) {
@@ -1269,15 +1499,88 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
               snapKey = t.id;
             }
           }
+
+          // 2) Independent X & Y straight-edge alignment:
+          //    same-shape sibling points, neighboring shapes, and stage centerlines
+          if (!snappedToCorner) {
+            const axisCandidates: Array<{ x: number; y: number; priority: number; id: string; hasRef: boolean }> = [
+              { x: rect.width * 0.5, y: rect.height * 0.5, priority: 1, id: 'stage_center', hasRef: false },
+            ];
+            centered.forEach((lp, idx) => {
+              if (idx === drag.index) return;
+              const sp = localToScreen(lp, selectedShape, camera, rect.width, rect.height);
+              axisCandidates.push({ x: sp.x, y: sp.y, priority: 0, id: `self_v${idx}`, hasRef: true });
+            });
+            for (const t of targets) {
+              axisCandidates.push({ x: t.x, y: t.y, priority: 1.5, id: t.id, hasRef: true });
+            }
+
+            let bestScoreX = axisThreshold + 10;
+            let bestCandX: (typeof axisCandidates)[number] | null = null;
+            let bestScoreY = axisThreshold + 10;
+            let bestCandY: (typeof axisCandidates)[number] | null = null;
+
+            for (const c of axisCandidates) {
+              const dx = Math.abs(sx - c.x);
+              if (dx <= axisThreshold) {
+                const score = dx + c.priority;
+                if (score < bestScoreX) {
+                  bestScoreX = score;
+                  bestCandX = c;
+                }
+              }
+              const dy = Math.abs(sy - c.y);
+              if (dy <= axisThreshold) {
+                const score = dy + c.priority;
+                if (score < bestScoreY) {
+                  bestScoreY = score;
+                  bestCandY = c;
+                }
+              }
+            }
+
+            if (bestCandX) {
+              snapX = bestCandX.x;
+              axisX = snapX;
+              refX = bestCandX.hasRef ? { x: bestCandX.x, y: bestCandX.y } : undefined;
+              snappedAxis = true;
+              snapKey = `ax_${bestCandX.id}`;
+            }
+            if (bestCandY) {
+              snapY = bestCandY.y;
+              axisY = snapY;
+              refY = bestCandY.hasRef ? { x: bestCandY.x, y: bestCandY.y } : undefined;
+              snappedAxis = true;
+              snapKey = snapKey ? `${snapKey}_ay_${bestCandY.id}` : `ay_${bestCandY.id}`;
+            }
+          }
           sx = snapX;
           sy = snapY;
         }
-        triggerSnapFeedback(snappedToCorner ? snapKey : null);
-        setSnapLock(snappedToCorner ? { kind: 'corner', x: sx, y: sy } : null);
+
+        // 3) True screen-grid snapping on any unaligned axis
+        if (!snappedToCorner && isGridSnap) {
+          if (axisX === undefined) {
+            sx = Math.round(sx / gridStepPx) * gridStepPx;
+            gridSnapped = true;
+          }
+          if (axisY === undefined) {
+            sy = Math.round(sy / gridStepPx) * gridStepPx;
+            gridSnapped = true;
+          }
+        }
+
+        triggerSnapFeedback(snappedToCorner || snappedAxis ? snapKey : null);
+        setSnapLock(
+          snappedToCorner
+            ? { kind: 'corner', x: sx, y: sy }
+            : snappedAxis
+              ? { kind: 'axis', x: sx, y: sy, axisX, axisY, refX, refY }
+              : null,
+        );
 
         const local = screenToLocal(sx, sy, selectedShape, camera, rect.width, rect.height);
         if (!local) return;
-        const centered = getOutlineCenteredLocalPoints(selectedShape.outlinePoints);
         const updated = centered.map((pt, idx) =>
           idx === drag.index ? { x: local.x, y: local.y } : { x: pt.x, y: pt.y },
         );
@@ -1296,10 +1599,23 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         const rotZ = (selectedShape.rotation.z * Math.PI) / 180;
         const wx = ox * selectedShape.scale.x * Math.cos(rotZ) - oy * selectedShape.scale.y * Math.sin(rotZ);
         const wy = ox * selectedShape.scale.x * Math.sin(rotZ) + oy * selectedShape.scale.y * Math.cos(rotZ);
-        const digits = snappedToCorner ? 4 : 3;
+        const snappedAny = snappedToCorner || snappedAxis || gridSnapped;
+        const digits = snappedAny ? 4 : 3;
         didRecordDragRef.current = true;
         setDragGuidePos({ x: sx, y: sy });
-        setDragInfo(snappedToCorner ? 'Corner Snapped' : `Point ${drag.index + 1}`);
+        setDragInfo(
+          snappedToCorner
+            ? 'Corner Snapped'
+            : axisX !== undefined && axisY !== undefined
+              ? 'Straight (X & Y)'
+              : axisX !== undefined
+                ? 'Vertical Aligned'
+                : axisY !== undefined
+                  ? 'Horizontal Level'
+                  : gridSnapped
+                    ? `Grid (${Math.round(sx)}, ${Math.round(sy)})`
+                    : `Point ${drag.index + 1}`,
+        );
         onUpdateShape(
           selectedShape.id,
           {
@@ -1322,8 +1638,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         const worldNow = screenToWorldZ0(sx, sy, camera, rect.width, rect.height);
         const sens = settings.touchSensitivity ?? 1;
         const isGridSnap = mappingStyle === 'grid' || Boolean(settings.snapGridEnabled);
-        const gridPx = settings.snapGridSize ?? 16;
-        const step = gridPx <= 8 ? 0.05 : gridPx <= 16 ? 0.1 : 0.2;
+        const gridStepPx = settings.snapGridEnabled ? (settings.snapGridSize ?? 16) : 36;
         let nx = drag.basePos.x + (worldNow.x - drag.startWorld.x) * sens;
         let ny = drag.basePos.y + (worldNow.y - drag.startWorld.y) * sens;
         let snappedToCorner = false;
@@ -1371,13 +1686,21 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         }
 
         if (!snappedToCorner && isGridSnap) {
-          nx = Math.round(nx / step) * step;
-          ny = Math.round(ny / step) * step;
-          setDragGuidePos({ x: sx, y: sy });
+          const candidate: MappedShape = {
+            ...selectedShape,
+            position: { ...selectedShape.position, x: nx, y: ny },
+          };
+          const centerS = localToScreen({ x: 0, y: 0 }, candidate, camera, rect.width, rect.height);
+          const gx = Math.round(centerS.x / gridStepPx) * gridStepPx;
+          const gy = Math.round(centerS.y / gridStepPx) * gridStepPx;
+          const snappedWorld = screenToWorldZ0(gx, gy, camera, rect.width, rect.height);
+          nx = snappedWorld.x;
+          ny = snappedWorld.y;
+          setDragGuidePos({ x: gx, y: gy });
         }
         triggerSnapFeedback(snappedToCorner ? snapKey : null);
         setSnapLock(snappedToCorner && snapPt ? { kind: 'corner', x: snapPt.x, y: snapPt.y } : null);
-        const digits = snappedToCorner ? 4 : 3;
+        const digits = snappedToCorner || isGridSnap ? 4 : 3;
         nx = +nx.toFixed(digits);
         ny = +ny.toFixed(digits);
         didRecordDragRef.current = true;
@@ -1433,6 +1756,8 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     };
 
     const onUp = () => {
+      window.clearTimeout(cornerLongPressRef.current);
+      cornerLongPressRef.current = 0;
       if (dragRef.current) {
         dragRef.current = null;
         didRecordDragRef.current = false;
@@ -1447,6 +1772,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     return () => {
+      window.clearTimeout(cornerLongPressRef.current);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -1506,6 +1832,12 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
     setActiveTool('bend');
   };
 
+  const handleStraightenShape = () => {
+    if (!selectedShape) return;
+    onUpdateShape(selectedShape.id, getStraightenPatch(selectedShape), true);
+    setSelectedCurveHandle(null);
+  };
+
   const handleResetTransform = () => {
     if (!selectedShape) return;
     onUpdateShape(
@@ -1536,30 +1868,133 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         ? 'h-8 w-8'
         : 'h-10 w-10';
 
+  const pinRadius = settings.pinHandleSize === 'lg' ? 24 : settings.pinHandleSize === 'sm' ? 16 : 20;
+  const actionRadius = 22; // 44px button radius
+  const minPinClearance = pinRadius + actionRadius + 10; // >= 10px visible breathing gap from corner pin rings
+  const diagClearance = Math.ceil(minPinClearance / Math.SQRT2);
+
+  const dockShowing = !hideBottomDock && !isBottomDockHidden && (!autoHideDock || dockRevealed);
+  const bottomDockReserve = !dockShowing
+    ? 60
+    : pickMode || isMultiSelected
+      ? 152
+      : selectedShape && !editorCollapsed
+        ? activeTool === 'bg_remove'
+          ? 330
+          : activeTool === 'round' || activeTool === 'bend' || activeTool === 'flip'
+            ? 226
+            : 162
+        : 108;
+
+  const topSafeY = topToolsHidden ? 32 : 82;
+  const bottomSafeY = Math.max(topSafeY + 24, size.h - bottomDockReserve);
+  const minSafeX = 28;
+  const maxSafeX = Math.max(minSafeX + 16, size.w - 28);
+
+  const pickClearHandlePos = (
+    candidates: Vec2[],
+    avoidPts: Vec2[],
+    requiredSep: number,
+  ): Vec2 => {
+    let bestPt: Vec2 | null = null;
+    let bestScore = -Infinity;
+    for (const raw of candidates) {
+      const clamped = {
+        x: Math.max(minSafeX, Math.min(maxSafeX, raw.x)),
+        y: Math.max(topSafeY, Math.min(bottomSafeY, raw.y)),
+      };
+      let minDist = Infinity;
+      for (const a of avoidPts) {
+        const d = Math.hypot(clamped.x - a.x, clamped.y - a.y);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist >= requiredSep) return clamped;
+      if (minDist > bestScore) {
+        bestScore = minDist;
+        bestPt = clamped;
+      }
+    }
+    return (
+      bestPt ?? {
+        x: Math.max(minSafeX, Math.min(maxSafeX, candidates[0]?.x ?? size.w * 0.5)),
+        y: Math.max(topSafeY, Math.min(bottomSafeY, candidates[0]?.y ?? size.h * 0.5)),
+      }
+    );
+  };
+
   const polyStr = projected ? projected.pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') : '';
 
   const rotateBtnPos = projected
-    ? {
-        x: Math.max(30, Math.min(size.w - 30, projected.maxX + 26)),
-        y: Math.max(66, Math.min(size.h - 175, projected.minY - 12)),
-      }
+    ? pickClearHandlePos(
+        [
+          { x: projected.maxX + diagClearance, y: projected.minY - diagClearance },
+          { x: projected.minX - diagClearance, y: projected.minY - diagClearance },
+          { x: projected.cx, y: projected.minY - minPinClearance },
+          { x: projected.minX - diagClearance, y: projected.maxY + diagClearance },
+        ],
+        projected.pts,
+        minPinClearance,
+      )
     : null;
+
   const scaleBtnPos = projected
-    ? {
-        x: Math.max(30, Math.min(size.w - 30, projected.maxX + 26)),
-        y: Math.max(66, Math.min(size.h - 175, projected.maxY + 12)),
-      }
+    ? pickClearHandlePos(
+        [
+          { x: projected.maxX + diagClearance, y: projected.maxY + diagClearance },
+          { x: projected.minX - diagClearance, y: projected.maxY + diagClearance },
+          { x: projected.cx, y: projected.maxY + minPinClearance },
+          { x: projected.minX - diagClearance, y: projected.minY - diagClearance },
+        ],
+        rotateBtnPos ? [...projected.pts, rotateBtnPos] : projected.pts,
+        minPinClearance,
+      )
     : null;
+
   const moveBtnPos = projected
     ? (() => {
         const boxW = projected.maxX - projected.minX;
         const boxH = projected.maxY - projected.minY;
         const placeInside = boxW >= 76 && boxH >= 76;
         return {
-          x: Math.max(28, Math.min(size.w - 28, placeInside ? projected.cx : projected.minX - 28)),
-          y: Math.max(66, Math.min(size.h - 175, projected.cy)),
+          x: Math.max(minSafeX, Math.min(maxSafeX, placeInside ? projected.cx : projected.minX - diagClearance)),
+          y: Math.max(topSafeY, Math.min(bottomSafeY, projected.cy)),
         };
       })()
+    : null;
+
+  const groupRotateBtnPos = groupProjected
+    ? pickClearHandlePos(
+        [
+          { x: groupProjected.maxX + diagClearance, y: groupProjected.minY - diagClearance },
+          { x: groupProjected.minX - diagClearance, y: groupProjected.minY - diagClearance },
+          { x: groupProjected.cx, y: groupProjected.minY - minPinClearance },
+        ],
+        [
+          { x: groupProjected.minX, y: groupProjected.minY },
+          { x: groupProjected.maxX, y: groupProjected.minY },
+          { x: groupProjected.maxX, y: groupProjected.maxY },
+          { x: groupProjected.minX, y: groupProjected.maxY },
+        ],
+        minPinClearance,
+      )
+    : null;
+
+  const groupScaleBtnPos = groupProjected
+    ? pickClearHandlePos(
+        [
+          { x: groupProjected.maxX + diagClearance, y: groupProjected.maxY + diagClearance },
+          { x: groupProjected.minX - diagClearance, y: groupProjected.maxY + diagClearance },
+          { x: groupProjected.cx, y: groupProjected.maxY + minPinClearance },
+        ],
+        [
+          { x: groupProjected.minX, y: groupProjected.minY },
+          { x: groupProjected.maxX, y: groupProjected.minY },
+          { x: groupProjected.maxX, y: groupProjected.maxY },
+          { x: groupProjected.minX, y: groupProjected.maxY },
+          ...(groupRotateBtnPos ? [groupRotateBtnPos] : []),
+        ],
+        minPinClearance,
+      )
     : null;
 
   return (
@@ -1726,554 +2161,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         </>
       )}
 
-      {/* Top-left Collapsible Folder Layer Menu (slides down like a hamburger menu) */}
-      {shapes.length > 0 && settings.miniMapThumbnails !== false && (
-        <div
-          ref={layersMenuRef}
-          onPointerDown={(e) => e.stopPropagation()}
-          className={`pointer-events-auto absolute z-40 flex flex-col items-start transition-all ${
-            size.w < 330 ? 'left-2.5 top-14' : 'left-3 top-3'
-          }`}
-        >
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setLayersMenuOpen((v) => !v)}
-            aria-expanded={layersMenuOpen}
-            aria-label="Toggle layer folders menu"
-            className={`flex h-10 items-center gap-1.5 rounded-full border px-2.5 shadow-xl backdrop-blur-sm touch-manipulation transition-colors sm:h-11 sm:max-w-[210px] sm:gap-2 sm:px-3 ${
-              size.w < 390 ? 'max-w-[132px]' : 'max-w-[168px]'
-            } ${
-              layersMenuOpen
-                ? 'border-[#8B7CF6]/80 bg-[#2c2842]/95 text-white'
-                : 'border-white/10 bg-[#242136]/92 text-white hover:bg-[#2c2842] active:bg-[#2c2842]'
-            }`}
-          >
-            {layersMenuOpen ? (
-              <FolderOpen className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
-            ) : (
-              <Folder className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
-            )}
-            <span className="truncate text-xs font-medium text-white">
-              {isMultiSelected
-                ? `${effectiveSelectedIds.length} selected`
-                : selectedShape
-                  ? selectedShape.name
-                  : 'Layers'}
-            </span>
-            <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#d5d0eb]">
-              {shapes.length}
-            </span>
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 text-[#9E99B8] transition-transform duration-200 ${
-                layersMenuOpen ? 'rotate-180 text-white' : ''
-              }`}
-            />
-          </button>
-
-          {/* Hamburger-style slide-down Folder Layer Menu */}
-          <div
-            style={
-              {
-                '--layers-panel-w': `${Math.max(54, Math.min(92, layersPanelWidthPct))}vw`,
-                '--layers-panel-w-sm': `${Math.round(240 + ((layersPanelWidthPct - 54) / 38) * 180)}px`,
-                maxWidth: `${Math.max(164, size.w - 20)}px`,
-              } as React.CSSProperties
-            }
-            className={`mt-2 w-[var(--layers-panel-w)] origin-top overflow-hidden rounded-2xl border border-white/12 bg-[#1a172a]/96 shadow-2xl backdrop-blur-md transition-[max-height,opacity,transform,width] duration-200 ease-out sm:w-[var(--layers-panel-w-sm)] ${
-              layersMenuOpen
-                ? 'pointer-events-auto max-h-[65vh] translate-y-0 opacity-100'
-                : 'pointer-events-none max-h-0 -translate-y-2 border-transparent opacity-0 shadow-none'
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.08] px-3 py-2">
-              <span className="text-[11px] font-semibold tracking-wide text-[#d5d0eb]">
-                Shape Layers
-              </span>
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (multiSelectMode || isMultiSelected) {
-                      clearMultiSelection();
-                    } else {
-                      setMultiSelectMode(true);
-                      if (selectedShapeId && selectedIds.length === 0) {
-                        setSelectedIds([selectedShapeId]);
-                      }
-                    }
-                  }}
-                  title={multiSelectMode || isMultiSelected ? 'Exit multi-select' : 'Select multiple shapes'}
-                  className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-semibold touch-manipulation transition-colors ${
-                    multiSelectMode || isMultiSelected
-                      ? 'border-[#8B7CF6] bg-[#8B7CF6] text-white'
-                      : 'border-white/10 bg-[#242136] text-[#d5d0eb] hover:border-[#8B7CF6]/60 hover:text-white'
-                  }`}
-                >
-                  <CheckSquare className="h-3 w-3" />
-                  <span>{multiSelectMode || isMultiSelected ? 'Done' : 'Select'}</span>
-                </button>
-                {shapes.some((s) => !s.visible) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const hiddenIds = shapes.filter((s) => !s.visible).map((s) => s.id);
-                      if (hiddenIds.length > 0) onBatchUpdateShapes(hiddenIds, { visible: true }, true);
-                    }}
-                    className="h-7 rounded-lg bg-[#34D399]/15 px-2 text-[10px] font-semibold text-[#34D399] touch-manipulation hover:bg-[#34D399]/25"
-                  >
-                    Show All
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreatingFolder((v) => !v);
-                    setNewFolderName(`Folder ${availableFolderNames.length + 1}`);
-                  }}
-                  title="Create folder"
-                  className="flex h-7 items-center gap-1 rounded-lg border border-white/10 bg-[#242136] px-2 text-[10px] font-semibold text-[#c4b5fd] touch-manipulation hover:border-[#8B7CF6]/60 hover:text-white"
-                >
-                  <FolderPlus className="h-3 w-3" />
-                  <span>+ Folder</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLayersMenuOpen(false)}
-                  aria-label="Close layers menu"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9E99B8] touch-manipulation hover:bg-white/10 hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Easy Panel Size Slider */}
-            <div className="border-b border-white/[0.06] bg-[#161424]/60 px-3 py-1.5">
-              <label className="flex items-center gap-2 text-xs">
-                <span className="shrink-0 text-[10px] font-medium text-[#d5d0eb]">Panel Size</span>
-                <input
-                  type="range"
-                  min={54}
-                  max={92}
-                  step={1}
-                  value={layersPanelWidthPct}
-                  onChange={(e) => setLayersPanelWidthPct(Number(e.target.value))}
-                  aria-label="Shape Layers panel size"
-                  className="studio-slider flex-1"
-                />
-                <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
-                  {layersPanelWidthPct}%
-                </span>
-              </label>
-            </div>
-
-            {/* Inline New Folder Creator */}
-            {creatingFolder && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const trimmed = newFolderName.trim();
-                  if (!trimmed) return;
-                  setCustomFolders((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
-                  if (selectedShape) {
-                    onUpdateShape(selectedShape.id, { groupId: trimmed }, true);
-                  }
-                  setCreatingFolder(false);
-                  setNewFolderName('');
-                }}
-                className="flex items-center gap-1.5 border-b border-white/[0.08] bg-[#242136]/75 px-2.5 py-2"
-              >
-                <input
-                  type="text"
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="Folder name..."
-                  autoFocus
-                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[#161424] px-2.5 py-1 text-xs text-white outline-none focus:border-[#8B7CF6]"
-                />
-                <button
-                  type="submit"
-                  className="flex h-7 items-center gap-1 rounded-lg bg-[#8B7CF6] px-2.5 text-[11px] font-semibold text-white"
-                >
-                  <Check className="h-3 w-3" />
-                  Add
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCreatingFolder(false)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 text-[#9E99B8] hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </form>
-            )}
-
-            <div className="max-h-[calc(60vh-44px)] space-y-1.5 overflow-y-auto p-2">
-              {layerEntries.map((entry) => {
-                const renderLayerRow = (sh: MappedShape, nested: boolean) => {
-                  const isSel = isMultiSelected || multiSelectMode ? selectedIdSet.has(sh.id) : sh.id === selectedShapeId;
-                  const isRenaming = renamingShapeId === sh.id;
-                  const showFolderPick = folderPickerShapeId === sh.id;
-                  const layerPosIdx = sortedShapesDesc.findIndex((x) => x.id === sh.id);
-                  const canMoveUp = layerPosIdx > 0;
-                  const canMoveDown = layerPosIdx >= 0 && layerPosIdx < sortedShapesDesc.length - 1;
-
-                  return (
-                    <div
-                      key={sh.id}
-                      className={`rounded-xl border transition-colors ${
-                        nested
-                          ? isSel
-                            ? 'border-[#8B7CF6]/55 bg-[#8B7CF6]/20 text-white'
-                            : 'border-transparent bg-white/[0.02] text-[#d5d0eb] hover:bg-white/[0.06]'
-                          : isSel
-                            ? 'border-[#8B7CF6]/55 bg-[#8B7CF6]/20 text-white'
-                            : 'border-white/[0.06] bg-[#242136]/65 text-[#d5d0eb] hover:bg-[#2c2842]/80'
-                      } ${!sh.visible ? 'opacity-55' : ''}`}
-                    >
-                      <div className="flex items-center gap-1 px-2 py-1.5">
-                        {isRenaming ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const nextName = renameDraft.trim();
-                              if (nextName) onUpdateShape(sh.id, { name: nextName }, true);
-                              setRenamingShapeId(null);
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-1"
-                          >
-                            <input
-                              type="text"
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              autoFocus
-                              className="min-w-0 flex-1 rounded-md border border-[#8B7CF6] bg-[#161424] px-2 py-1 text-xs text-white outline-none"
-                            />
-                            <button
-                              type="submit"
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#8B7CF6] text-white"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                          </form>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => handleShapeRowSelect(sh.id, e.shiftKey || e.metaKey || e.ctrlKey)}
-                            className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
-                          >
-                            {(multiSelectMode || isMultiSelected) && (
-                              isSel ? (
-                                <CheckSquare className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
-                              ) : (
-                                <Square className="h-4 w-4 shrink-0 text-[#9E99B8]" />
-                              )
-                            )}
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
-                              style={{ backgroundColor: sh.isMask ? '#000000' : sh.effect.color }}
-                            />
-                            <span className="truncate text-xs font-medium">{sh.name}</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          title={sh.visible ? 'Hide layer' : 'Show layer'}
-                          aria-label={sh.visible ? `Hide ${sh.name}` : `Show ${sh.name}`}
-                          onClick={() => onUpdateShape(sh.id, { visible: !sh.visible }, true)}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
-                        >
-                          {sh.visible ? (
-                            <Eye className="h-4 w-4 text-[#34D399]" />
-                          ) : (
-                            <EyeOff className="h-4 w-4" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          title={sh.locked ? 'Unlock layer' : 'Lock layer'}
-                          aria-label={sh.locked ? `Unlock ${sh.name}` : `Lock ${sh.name}`}
-                          onClick={() => onUpdateShape(sh.id, { locked: !sh.locked }, true)}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
-                        >
-                          {sh.locked ? (
-                            <Lock className="h-3.5 w-3.5 text-amber-300" />
-                          ) : (
-                            <Unlock className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
-
-                      {/* Functional Layer Controls when selected (Order, Folder, Rename, Duplicate, Delete) */}
-                      {isSel && !isRenaming && (
-                        <div className="space-y-1.5 border-t border-white/[0.08] px-2 py-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <button
-                              type="button"
-                              disabled={!canMoveUp}
-                              onClick={() => onReorderShape(sh.id, 'down')}
-                              title="Bring layer forward"
-                              className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15 disabled:opacity-30"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canMoveDown}
-                              onClick={() => onReorderShape(sh.id, 'up')}
-                              title="Send layer backward"
-                              className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15 disabled:opacity-30"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFolderPickerShapeId((prev) => (prev === sh.id ? null : sh.id))
-                              }
-                              title="Move to folder"
-                              className={`flex h-7 flex-1 items-center justify-center rounded-lg ${
-                                showFolderPick
-                                  ? 'bg-[#8B7CF6] text-white'
-                                  : 'bg-white/[0.06] text-[#c4b5fd] hover:bg-white/15'
-                              }`}
-                            >
-                              <FolderInput className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRenamingShapeId(sh.id);
-                                setRenameDraft(sh.name);
-                              }}
-                              title="Rename layer"
-                              className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDuplicateShape(sh.id)}
-                              title="Duplicate layer"
-                              className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteShape(sh.id)}
-                              title="Delete layer"
-                              className="flex h-7 flex-1 items-center justify-center rounded-lg bg-[#ef4444]/15 text-[#f87171] hover:bg-[#ef4444]/25"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-
-                          {showFolderPick && (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              {availableFolderNames.map((fn) => (
-                                <button
-                                  key={fn}
-                                  type="button"
-                                  onClick={() => {
-                                    onUpdateShape(sh.id, { groupId: fn }, true);
-                                    setFolderPickerShapeId(null);
-                                  }}
-                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${
-                                    sh.groupId === fn
-                                      ? 'border-[#8B7CF6] bg-[#8B7CF6]/30 text-white'
-                                      : 'border-white/10 bg-[#161424] text-[#d5d0eb] hover:border-[#8B7CF6]/60'
-                                  }`}
-                                >
-                                  {fn}
-                                </button>
-                              ))}
-                              {sh.groupId && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onUpdateShape(sh.id, { groupId: undefined }, true);
-                                    setFolderPickerShapeId(null);
-                                  }}
-                                  className="rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10px] text-[#f87171]"
-                                >
-                                  Remove from folder
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCreatingFolder(true);
-                                  setNewFolderName(`Folder ${availableFolderNames.length + 1}`);
-                                  setFolderPickerShapeId(null);
-                                }}
-                                className="rounded-md border border-dashed border-[#8B7CF6]/60 px-2 py-0.5 text-[10px] text-[#c4b5fd]"
-                              >
-                                + New
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                };
-
-                if (entry.kind === 'folder') {
-                  const isCollapsed = Boolean(collapsedFolders[entry.id]);
-                  const anyVisible = entry.items.some((s) => s.visible);
-                  const allLocked = entry.items.length > 0 && entry.items.every((s) => s.locked);
-                  const containsSelected = entry.items.some((s) => s.id === selectedShapeId);
-                  return (
-                    <div
-                      key={entry.id}
-                      className={`rounded-xl border transition-colors ${
-                        containsSelected
-                          ? 'border-[#8B7CF6]/45 bg-[#242136]/85'
-                          : 'border-white/[0.08] bg-[#242136]/55'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 px-2 py-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedFolders((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                          }
-                          className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
-                        >
-                          {isCollapsed ? (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9E99B8]" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9E99B8]" />
-                          )}
-                          {isCollapsed ? (
-                            <Folder className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
-                          ) : (
-                            <FolderOpen className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
-                          )}
-                          <span className="truncate text-xs font-semibold text-white">
-                            {entry.title}
-                          </span>
-                          <span className="rounded-full bg-white/10 px-1.5 text-[10px] text-[#9E99B8]">
-                            {entry.items.length}
-                          </span>
-                        </button>
-                        {entry.items.length > 0 && (
-                          <>
-                            {(multiSelectMode || isMultiSelected) ? (
-                              <button
-                                type="button"
-                                title={`Toggle all shapes in ${entry.title}`}
-                                aria-label={`Toggle select all in ${entry.title}`}
-                                onClick={() => toggleFolderSelection(entry.items.map((s) => s.id))}
-                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                                  entry.items.every((s) => selectedIdSet.has(s.id))
-                                    ? 'bg-[#8B7CF6]/25 text-[#c4b5fd]'
-                                    : 'text-[#9E99B8] hover:bg-white/10 hover:text-white'
-                                }`}
-                              >
-                                {entry.items.every((s) => selectedIdSet.has(s.id)) ? (
-                                  <CheckSquare className="h-4 w-4 text-[#8B7CF6]" />
-                                ) : (
-                                  <Square className="h-4 w-4" />
-                                )}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                title={`Select & move all in ${entry.title}`}
-                                aria-label={`Move all shapes in ${entry.title}`}
-                                onClick={() => selectFolderIds(entry.items.map((s) => s.id))}
-                                className="flex h-8 items-center gap-1 rounded-lg border border-[#8B7CF6]/35 bg-[#8B7CF6]/15 px-2 text-[10px] font-semibold text-[#c4b5fd] hover:bg-[#8B7CF6]/30 hover:text-white"
-                              >
-                                <Move className="h-3.5 w-3.5" />
-                                <span>All</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title={anyVisible ? `Hide ${entry.title}` : `Show ${entry.title}`}
-                              onClick={() => {
-                                onBatchUpdateShapes(
-                                  entry.items.map((s) => s.id),
-                                  { visible: !anyVisible },
-                                  true,
-                                );
-                              }}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
-                            >
-                              {anyVisible ? (
-                                <Eye className="h-4 w-4 text-[#34D399]" />
-                              ) : (
-                                <EyeOff className="h-4 w-4" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              title={allLocked ? `Unlock ${entry.title}` : `Lock ${entry.title}`}
-                              onClick={() => {
-                                onBatchUpdateShapes(
-                                  entry.items.map((s) => s.id),
-                                  { locked: !allLocked },
-                                  true,
-                                );
-                              }}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
-                            >
-                              {allLocked ? (
-                                <Lock className="h-3.5 w-3.5 text-amber-300" />
-                              ) : (
-                                <Unlock className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </>
-                        )}
-                        {entry.custom && (
-                          <button
-                            type="button"
-                            title="Ungroup folder"
-                            onClick={() => {
-                              if (entry.items.length > 0) {
-                                onBatchUpdateShapes(
-                                  entry.items.map((s) => s.id),
-                                  { groupId: undefined },
-                                  true,
-                                );
-                              }
-                              setCustomFolders((prev) => prev.filter((f) => f !== entry.title));
-                            }}
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-[#f87171]"
-                          >
-                            <FolderMinus className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      {!isCollapsed && (
-                        <div className="ml-3 space-y-1 border-l border-white/10 pb-2 pl-2 pr-1.5">
-                          {entry.items.length === 0 ? (
-                            <p className="px-2 py-1 text-[10px] text-[#9E99B8]">
-                              Empty folder — select a shape & tap folder icon to move it here
-                            </p>
-                          ) : (
-                            entry.items.map((sh) => renderLayerRow(sh, true))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                return renderLayerRow(entry.shape, false);
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Top-right Undo/Redo/Grid/Search cluster is rendered outside boundsStyle so it stays fixed in Split Preview */}
+      {/* Layers button + dropdown are rendered in the unified top HUD row outside boundsStyle */}
 
       {/* Live precision crosshair guides when dragging pins */}
       {dragGuidePos && settings.showCrosshairOnDrag !== false && (
@@ -2289,7 +2177,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         </div>
       )}
 
-      {/* Magnetic Corner Snap Lock Halo & Axis Alignment Indicator */}
+      {/* Magnetic Corner Snap Lock Halo & Expanding Pulse Ripple */}
       {snapLock && (
         <svg className="pointer-events-none absolute inset-0 z-40 h-full w-full">
           {snapLock.kind === 'corner' ? (
@@ -2312,23 +2200,85 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
               />
             </g>
           ) : (
-            <g stroke="rgba(139,124,246,0.75)" strokeWidth="1.25" strokeDasharray="4 4">
+            <g>
               {snapLock.axisX !== undefined && (
-                <line x1={snapLock.axisX} y1={0} x2={snapLock.axisX} y2={size.h} />
+                <line
+                  x1={snapLock.axisX}
+                  y1={0}
+                  x2={snapLock.axisX}
+                  y2={size.h}
+                  stroke="#34D399"
+                  strokeWidth="1.75"
+                  strokeDasharray="6 4"
+                />
               )}
               {snapLock.axisY !== undefined && (
-                <line x1={0} y1={snapLock.axisY} x2={size.w} y2={snapLock.axisY} />
+                <line
+                  x1={0}
+                  y1={snapLock.axisY}
+                  x2={size.w}
+                  y2={snapLock.axisY}
+                  stroke="#34D399"
+                  strokeWidth="1.75"
+                  strokeDasharray="6 4"
+                />
               )}
+              {snapLock.refX && (
+                <circle
+                  cx={snapLock.refX.x}
+                  cy={snapLock.refX.y}
+                  r="6"
+                  fill="rgba(52,211,153,0.28)"
+                  stroke="#34D399"
+                  strokeWidth="2"
+                />
+              )}
+              {snapLock.refY && (
+                <circle
+                  cx={snapLock.refY.x}
+                  cy={snapLock.refY.y}
+                  r="6"
+                  fill="rgba(52,211,153,0.28)"
+                  stroke="#34D399"
+                  strokeWidth="2"
+                />
+              )}
+              <circle
+                cx={snapLock.x}
+                cy={snapLock.y}
+                r="5"
+                fill="#FFFFFF"
+                stroke="#34D399"
+                strokeWidth="2"
+              />
             </g>
           )}
         </svg>
       )}
+      {snapLock?.kind === 'corner' && (
+        <span
+          key={`${Math.round(snapLock.x)}_${Math.round(snapLock.y)}`}
+          aria-hidden="true"
+          style={{ left: snapLock.x, top: snapLock.y }}
+          className="lumen-snap-pulse pointer-events-none absolute z-40 h-9 w-9 rounded-full border-2 border-[#34D399]"
+        />
+      )}
+      {popPulse && (
+        <span
+          key={popPulse.key}
+          aria-hidden="true"
+          style={{ left: popPulse.x - 36, top: popPulse.y - 36 }}
+          className="lumen-shape-pop pointer-events-none absolute z-40 h-[72px] w-[72px] rounded-2xl border-2 border-[#9d7bfa] bg-[#9d7bfa]/10"
+        />
+      )}
 
-      {/* Live drag feedback readout (below top bars so it never overlaps) */}
+      {/* Live drag feedback readout (positioned below unified top HUD bar so it never overlaps) */}
       {dragInfo && (
         <div
-          className={`pointer-events-none absolute top-16 left-1/2 z-40 -translate-x-1/2 rounded-full border bg-[#161424]/92 px-3 py-1 text-xs font-semibold text-white shadow-lg ${
-            snapLock?.kind === 'corner' ? 'border-[#34D399]/75 text-[#34D399]' : 'border-[#8B7CF6]/50'
+          className={`pointer-events-none absolute left-1/2 z-40 -translate-x-1/2 rounded-full border bg-[#161424]/92 px-3 py-1 text-xs font-semibold text-white shadow-lg ${
+            topToolsHidden ? 'top-4' : 'top-[62px]'
+          } ${
+            snapLock ? 'border-[#34D399]/75 text-[#34D399]' : 'border-[#8B7CF6]/50'
           }`}
         >
           {dragInfo}
@@ -2404,8 +2354,8 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
               };
             }}
             style={{
-              left: Math.max(44, Math.min(size.w - 44, groupProjected.cx)),
-              top: Math.max(66, Math.min(size.h - 175, groupProjected.cy)),
+              left: Math.max(minSafeX, Math.min(maxSafeX, groupProjected.cx)),
+              top: Math.max(topSafeY, Math.min(bottomSafeY, groupProjected.cy)),
               transform: 'translate(-50%, -50%)',
             }}
             className="pointer-events-auto absolute z-30 flex h-12 w-12 cursor-move touch-none items-center justify-center rounded-full border-2 border-white bg-[#6855D6] text-white shadow-2xl shadow-[#6855D6]/40 transition-transform hover:scale-105 active:scale-95"
@@ -2414,77 +2364,81 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
           </button>
 
           {/* Group Top-Right Rotate Handle */}
-          <button
-            type="button"
-            data-interactive-handle="true"
-            aria-label="Drag to rotate all selected shapes"
-            title="Rotate group"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const sx = e.clientX - rect.left;
-              const sy = e.clientY - rect.top;
-              didRecordDragRef.current = false;
-              dragRef.current = {
-                kind: 'group_rotate',
-                center: { x: groupProjected.cx, y: groupProjected.cy },
-                worldCenter: groupProjected.worldCenter,
-                startAngle: Math.atan2(sy - groupProjected.cy, sx - groupProjected.cx),
-                items: groupProjected.shapes.map((s) => ({
-                  id: s.id,
-                  basePos: { ...s.position },
-                  baseRot: { ...s.rotation },
-                })),
-              };
-            }}
-            style={{
-              left: Math.min(size.w - 30, groupProjected.maxX + 24),
-              top: Math.max(76, groupProjected.minY - 18),
-              transform: 'translate(-50%, -50%)',
-            }}
-            className="pointer-events-auto absolute z-30 flex h-11 w-11 cursor-grab touch-none items-center justify-center rounded-full bg-[#8B7CF6] text-white shadow-xl shadow-[#8B7CF6]/30 transition-transform hover:scale-105 active:cursor-grabbing"
-          >
-            <RotateCw className="h-5 w-5" />
-          </button>
+          {groupRotateBtnPos && (
+            <button
+              type="button"
+              data-interactive-handle="true"
+              aria-label="Drag to rotate all selected shapes"
+              title="Rotate group"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+                const rect = containerRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                const sx = e.clientX - rect.left;
+                const sy = e.clientY - rect.top;
+                didRecordDragRef.current = false;
+                dragRef.current = {
+                  kind: 'group_rotate',
+                  center: { x: groupProjected.cx, y: groupProjected.cy },
+                  worldCenter: groupProjected.worldCenter,
+                  startAngle: Math.atan2(sy - groupProjected.cy, sx - groupProjected.cx),
+                  items: groupProjected.shapes.map((s) => ({
+                    id: s.id,
+                    basePos: { ...s.position },
+                    baseRot: { ...s.rotation },
+                  })),
+                };
+              }}
+              style={{
+                left: groupRotateBtnPos.x,
+                top: groupRotateBtnPos.y,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className="pointer-events-auto absolute z-30 flex h-11 w-11 cursor-grab touch-none items-center justify-center rounded-full bg-[#8B7CF6] text-white shadow-xl shadow-[#8B7CF6]/30 transition-transform hover:scale-105 active:cursor-grabbing"
+            >
+              <RotateCw className="h-5 w-5" />
+            </button>
+          )}
 
           {/* Group Bottom-Right Scale Handle */}
-          <button
-            type="button"
-            data-interactive-handle="true"
-            aria-label="Drag to scale all selected shapes"
-            title="Scale group"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const sx = e.clientX - rect.left;
-              const sy = e.clientY - rect.top;
-              didRecordDragRef.current = false;
-              dragRef.current = {
-                kind: 'group_scale',
-                center: { x: groupProjected.cx, y: groupProjected.cy },
-                worldCenter: groupProjected.worldCenter,
-                startDist: Math.max(12, Math.hypot(sx - groupProjected.cx, sy - groupProjected.cy)),
-                items: groupProjected.shapes.map((s) => ({
-                  id: s.id,
-                  is3D: s.type === 'cube' || s.type === 'box',
-                  basePos: { ...s.position },
-                  baseScale: { ...s.scale },
-                })),
-              };
-            }}
-            style={{
-              left: Math.min(size.w - 30, groupProjected.maxX + 24),
-              top: Math.min(size.h - 175, groupProjected.maxY + 18),
-              transform: 'translate(-50%, -50%)',
-            }}
-            className="pointer-events-auto absolute z-30 flex h-11 w-11 cursor-grab touch-none items-center justify-center rounded-full bg-[#8B7CF6] text-white shadow-xl shadow-[#8B7CF6]/30 transition-transform hover:scale-105 active:cursor-grabbing"
-          >
-            <MoveDiagonal2 className="h-5 w-5" />
-          </button>
+          {groupScaleBtnPos && (
+            <button
+              type="button"
+              data-interactive-handle="true"
+              aria-label="Drag to scale all selected shapes"
+              title="Scale group"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+                const rect = containerRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                const sx = e.clientX - rect.left;
+                const sy = e.clientY - rect.top;
+                didRecordDragRef.current = false;
+                dragRef.current = {
+                  kind: 'group_scale',
+                  center: { x: groupProjected.cx, y: groupProjected.cy },
+                  worldCenter: groupProjected.worldCenter,
+                  startDist: Math.max(12, Math.hypot(sx - groupProjected.cx, sy - groupProjected.cy)),
+                  items: groupProjected.shapes.map((s) => ({
+                    id: s.id,
+                    is3D: s.type === 'cube' || s.type === 'box',
+                    basePos: { ...s.position },
+                    baseScale: { ...s.scale },
+                  })),
+                };
+              }}
+              style={{
+                left: groupScaleBtnPos.x,
+                top: groupScaleBtnPos.y,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className="pointer-events-auto absolute z-30 flex h-11 w-11 cursor-grab touch-none items-center justify-center rounded-full bg-[#8B7CF6] text-white shadow-xl shadow-[#8B7CF6]/30 transition-transform hover:scale-105 active:cursor-grabbing"
+            >
+              <MoveDiagonal2 className="h-5 w-5" />
+            </button>
+          )}
         </>
       )}
 
@@ -2494,7 +2448,12 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
           <svg className="pointer-events-none absolute inset-0 h-full w-full">
             {/* Grid Snap alignment cross lines through shape center */}
             {mappingStyle === 'grid' && (
-              <g stroke="rgba(52,211,153,0.4)" strokeWidth="1" strokeDasharray="4 4">
+              <g
+                stroke="#34D399"
+                strokeOpacity={settings.gridOpacity ?? 0.4}
+                strokeWidth="1"
+                strokeDasharray="4 4"
+              >
                 <line x1={projected.cx} y1={Math.max(0, projected.minY - 28)} x2={projected.cx} y2={Math.min(size.h, projected.maxY + 28)} />
                 <line x1={Math.max(0, projected.minX - 28)} y1={projected.cy} x2={Math.min(size.w, projected.maxX + 28)} y2={projected.cy} />
               </g>
@@ -2536,7 +2495,8 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                   data-interactive-handle="true"
                   d={d}
                   fill="rgba(139,124,246,0.06)"
-                  stroke="rgba(255,255,255,0.75)"
+                  stroke={settings.selectionBorderColor ?? '#FFFFFF'}
+                  strokeOpacity="0.85"
                   strokeWidth="2"
                   style={{ pointerEvents: 'all' }}
                   className="pointer-events-auto cursor-move touch-none"
@@ -2546,12 +2506,25 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                     const rect = containerRef.current?.getBoundingClientRect();
                     if (!rect) return;
                     const worldStart = screenToWorldZ0(e.clientX - rect.left, e.clientY - rect.top, camera, rect.width, rect.height);
+                    shapePointerDownPosRef.current = { x: e.clientX, y: e.clientY };
                     didRecordDragRef.current = false;
                     dragRef.current = {
                       kind: 'move',
                       startWorld: { x: worldStart.x, y: worldStart.y },
                       basePos: { x: selectedShape.position.x, y: selectedShape.position.y },
                     };
+                  }}
+                  onPointerUp={(e) => {
+                    if (shapePointerDownPosRef.current) {
+                      const dist = Math.hypot(
+                        e.clientX - shapePointerDownPosRef.current.x,
+                        e.clientY - shapePointerDownPosRef.current.y,
+                      );
+                      shapePointerDownPosRef.current = null;
+                      if (!didRecordDragRef.current && dist < 8) {
+                        setEditorCollapsed((prev) => !prev);
+                      }
+                    }
                   }}
                 />
               );
@@ -2560,7 +2533,8 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                 data-interactive-handle="true"
                 points={polyStr}
                 fill="rgba(139,124,246,0.06)"
-                stroke="rgba(255,255,255,0.75)"
+                stroke={settings.selectionBorderColor ?? '#FFFFFF'}
+                strokeOpacity="0.85"
                 strokeWidth="2"
                 style={{ pointerEvents: 'all' }}
                 className="pointer-events-auto cursor-move touch-none"
@@ -2570,12 +2544,25 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                   const rect = containerRef.current?.getBoundingClientRect();
                   if (!rect) return;
                   const worldStart = screenToWorldZ0(e.clientX - rect.left, e.clientY - rect.top, camera, rect.width, rect.height);
+                  shapePointerDownPosRef.current = { x: e.clientX, y: e.clientY };
                   didRecordDragRef.current = false;
                   dragRef.current = {
                     kind: 'move',
                     startWorld: { x: worldStart.x, y: worldStart.y },
                     basePos: { x: selectedShape.position.x, y: selectedShape.position.y },
                   };
+                }}
+                onPointerUp={(e) => {
+                  if (shapePointerDownPosRef.current) {
+                    const dist = Math.hypot(
+                      e.clientX - shapePointerDownPosRef.current.x,
+                      e.clientY - shapePointerDownPosRef.current.y,
+                    );
+                    shapePointerDownPosRef.current = null;
+                    if (!didRecordDragRef.current && dist < 8) {
+                      setEditorCollapsed((prev) => !prev);
+                    }
+                  }
                 }}
               />
             )}
@@ -2586,6 +2573,7 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
             CORNER_KEYS.map((key, idx) => {
               const p = projected.pts[idx];
               const pinBorderColor = settings.pinHandleColor ?? '#FFFFFF';
+              const handleShape = settings.pinHandleShape ?? 'circle';
               return (
                 <button
                   key={key}
@@ -2594,17 +2582,66 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                   aria-label={`Drag ${key.toUpperCase()} corner pin`}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    const rect = containerRef.current?.getBoundingClientRect();
+                    const sx = rect ? e.clientX - rect.left : p.x;
+                    const sy = rect ? e.clientY - rect.top : p.y;
+                    const now = performance.now();
+                    if (lastCornerPinTapRef.current.key === key && now - lastCornerPinTapRef.current.at < 300) {
+                      lastCornerPinTapRef.current = { key: '', at: 0 };
+                      window.clearTimeout(cornerLongPressRef.current);
+                      onUpdateShape(
+                        selectedShape.id,
+                        {
+                          cornerWarp: {
+                            tl: { x: 0, y: 0 },
+                            tr: { x: 0, y: 0 },
+                            br: { x: 0, y: 0 },
+                            bl: { x: 0, y: 0 },
+                          },
+                        },
+                        true,
+                      );
+                      setPopPulse({ x: p.x, y: p.y, key: Date.now() });
+                      window.clearTimeout(popPulseTimerRef.current);
+                      popPulseTimerRef.current = window.setTimeout(() => setPopPulse(null), 320);
+                      setDragInfo('Corners reset');
+                      window.setTimeout(() => setDragInfo((prev) => (prev === 'Corners reset' ? null : prev)), 900);
+                      return;
+                    }
+                    lastCornerPinTapRef.current = { key, at: now };
                     (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
                     didRecordDragRef.current = false;
-                    dragRef.current = { kind: 'corner', key };
+                    const startOffset = { ...selectedShape.cornerWarp[key] };
+                    dragRef.current = { kind: 'corner', key, startScreen: { x: sx, y: sy }, startOffset, fineMode: false };
+                    window.clearTimeout(cornerLongPressRef.current);
+                    cornerLongPressRef.current = window.setTimeout(() => {
+                      const cur = dragRef.current;
+                      if (cur && cur.kind === 'corner' && cur.key === key && !cur.fineMode) {
+                        cur.fineMode = true;
+                        cur.fineAnchorScreen = { x: sx, y: sy };
+                        cur.fineAnchorOffset = { ...selectedShape.cornerWarp[key] };
+                        setSnapLock({ kind: 'corner', x: p.x, y: p.y });
+                        setDragInfo(`Fine ${key.toUpperCase()}`);
+                        try {
+                          navigator.vibrate?.(12);
+                        } catch {
+                          // Ignore unsupported vibration API
+                        }
+                      }
+                    }, 320);
                   }}
                   style={{
                     left: p.x,
                     top: p.y,
-                    transform: 'translate(-50%, -50%)',
+                    transform:
+                      handleShape === 'diamond'
+                        ? 'translate(-50%, -50%) rotate(45deg)'
+                        : 'translate(-50%, -50%)',
                     borderColor: pinBorderColor,
                   }}
-                  className={`pointer-events-auto absolute z-30 flex cursor-grab touch-none items-center justify-center rounded-full border-2 bg-transparent shadow-lg active:cursor-grabbing active:bg-[#34D399]/25 ${pinDim}`}
+                  className={`pointer-events-auto absolute z-30 flex cursor-grab touch-none items-center justify-center border-2 bg-transparent shadow-lg active:cursor-grabbing active:bg-[#34D399]/25 ${
+                    handleShape === 'circle' ? 'rounded-full' : 'rounded-md'
+                  } ${pinDim}`}
                 />
               );
             })}
@@ -2638,7 +2675,11 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                         handleDeleteVertex(idx);
                       }}
                       aria-label="Delete selected point"
-                      style={{ left: p.x + 28, top: p.y - 26, transform: 'translate(-50%, -50%)' }}
+                      style={{
+                        left: Math.max(24, Math.min(size.w - 24, p.x + (p.x > size.w - 54 ? -28 : 28))),
+                        top: Math.max(topSafeY - 12, Math.min(bottomSafeY, p.y - 26)),
+                        transform: 'translate(-50%, -50%)',
+                      }}
                       className="pointer-events-auto absolute z-30 flex h-8 w-8 items-center justify-center rounded-xl bg-[#ef4444] text-white shadow-xl hover:bg-[#dc2626]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -2816,7 +2857,11 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                                 );
                                 setSelectedCurveHandle(null);
                               }}
-                              style={{ left: pt.x + 26, top: pt.y - 24, transform: 'translate(-50%, -50%)' }}
+                              style={{
+                                left: Math.max(24, Math.min(size.w - 24, pt.x + (pt.x > size.w - 52 ? -26 : 26))),
+                                top: Math.max(topSafeY - 12, Math.min(bottomSafeY, pt.y - 24)),
+                                transform: 'translate(-50%, -50%)',
+                              }}
                               className="pointer-events-auto absolute z-30 flex h-7 w-7 items-center justify-center rounded-lg bg-[#ef4444] text-white shadow-xl hover:bg-[#dc2626]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -2843,12 +2888,25 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                 const rect = containerRef.current?.getBoundingClientRect();
                 if (!rect) return;
                 const worldStart = screenToWorldZ0(e.clientX - rect.left, e.clientY - rect.top, camera, rect.width, rect.height);
+                shapePointerDownPosRef.current = { x: e.clientX, y: e.clientY };
                 didRecordDragRef.current = false;
                 dragRef.current = {
                   kind: 'move',
                   startWorld: { x: worldStart.x, y: worldStart.y },
                   basePos: { x: selectedShape.position.x, y: selectedShape.position.y },
                 };
+              }}
+              onPointerUp={(e) => {
+                if (shapePointerDownPosRef.current) {
+                  const dist = Math.hypot(
+                    e.clientX - shapePointerDownPosRef.current.x,
+                    e.clientY - shapePointerDownPosRef.current.y,
+                  );
+                  shapePointerDownPosRef.current = null;
+                  if (!didRecordDragRef.current && dist < 8) {
+                    setEditorCollapsed((prev) => !prev);
+                  }
+                }
               }}
               style={{ left: moveBtnPos.x, top: moveBtnPos.y, transform: 'translate(-50%, -50%)' }}
               className={`pointer-events-auto absolute z-30 flex h-11 w-11 cursor-move touch-none items-center justify-center rounded-full border shadow-xl transition-transform hover:scale-105 active:scale-95 ${
@@ -2921,153 +2979,758 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
 
     </div>
 
-      {/* Top-right floating Undo / Redo / Checkerboard pill + Magnifying Glass zoom toggle (fixed to full stage top-right) */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto absolute right-3 top-3 z-40 flex flex-col items-end gap-2"
-      >
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-0.5 rounded-full border border-white/10 bg-[#242136]/92 p-1 shadow-xl backdrop-blur-sm sm:gap-1">
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              title="Undo (Ctrl+Z)"
-              aria-label="Undo"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10 disabled:opacity-30 sm:h-9 sm:w-9"
-            >
-              <Undo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onRedo}
-              disabled={!canRedo}
-              title="Redo (Ctrl+Y)"
-              aria-label="Redo"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10 disabled:opacity-30 sm:h-9 sm:w-9"
-            >
-              <Redo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-            <div className="mx-0.5 h-4 w-px bg-white/10 sm:h-5" />
-            <button
-              type="button"
-              onClick={onToggleMapChecker}
-              title={showMapChecker ? 'Showing checkerboard preview (tap for live visuals)' : 'Show alignment checkerboard'}
-              aria-label="Toggle checkerboard preview"
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors sm:h-9 sm:w-9 ${
-                showMapChecker
-                  ? 'bg-[#8B7CF6] text-white'
-                  : 'text-[#9E99B8] hover:bg-white/10 hover:text-white'
+      {/* Unified Top Floating HUD Row (Layers + Undo/Redo/Grid + Zoom + Collapse) — zero overlap across mobile & Split Preview */}
+      {!topToolsHidden ? (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={isSplitMode && size.top > 0 ? { top: `${size.top + 12}px` } : undefined}
+          className={`pointer-events-none absolute inset-x-3 top-3 z-40 flex items-start justify-between gap-2 ${
+            settings.leftHandedMode ? 'flex-row-reverse' : ''
+          }`}
+        >
+          {/* Left: Collapsible Folder Layer Menu (shrinks gracefully with truncate so it never meets Undo) */}
+          {shapes.length > 0 && settings.miniMapThumbnails !== false ? (
+            <div
+              ref={layersMenuRef}
+              className={`pointer-events-auto relative z-[53] flex min-w-0 flex-1 flex-col ${
+                settings.leftHandedMode ? 'items-end' : 'items-start'
               }`}
             >
-              <Grid className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLayersMenuOpen((v) => {
+                    const next = !v;
+                    if (next) setZoomMenuOpen(false);
+                    return next;
+                  });
+                }}
+                aria-expanded={layersMenuOpen}
+                aria-label="Toggle layer folders menu"
+                className={`flex h-9 max-w-full items-center gap-1.5 rounded-full border px-2.5 shadow-xl backdrop-blur-sm touch-manipulation transition-colors sm:h-11 sm:max-w-[230px] sm:gap-2 sm:px-3 ${
+                  layersMenuOpen
+                    ? 'border-[#8B7CF6]/80 bg-[#2c2842]/95 text-white'
+                    : 'border-white/10 bg-[#242136]/92 text-white hover:bg-[#2c2842] active:bg-[#2c2842]'
+                }`}
+              >
+                {layersMenuOpen ? (
+                  <FolderOpen className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                ) : (
+                  <Folder className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                )}
+                <span className="min-w-0 truncate text-xs font-medium text-white">
+                  {isMultiSelected
+                    ? `${effectiveSelectedIds.length} selected`
+                    : selectedShape
+                      ? selectedShape.name
+                      : 'Layers'}
+                </span>
+                <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#d5d0eb]">
+                  {shapes.length}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-[#9E99B8] transition-transform duration-200 ${
+                    layersMenuOpen ? 'rotate-180 text-white' : ''
+                  }`}
+                />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setZoomMenuOpen((v) => !v)}
-            title={`Zoom canvas (${Math.round(viewZoom.zoom * 100)}%)`}
-            aria-label="Zoom canvas"
-            className={`relative flex h-10 w-10 items-center justify-center rounded-full border shadow-xl backdrop-blur-sm transition-colors sm:h-11 sm:w-11 ${
-              zoomMenuOpen || isZoomModified
-                ? 'border-[#8B7CF6]/80 bg-[#2c2842]/95 text-white'
-                : 'border-white/10 bg-[#242136]/92 text-white hover:bg-[#2c2842]'
+              {/* Hamburger-style slide-down Folder Layer Menu */}
+              {layersMenuOpen && (
+                <div
+                  style={{
+                    width: `min(${Math.max(248, Math.round((Math.max(54, Math.min(92, layersPanelWidthPct)) / 100) * 380))}px, calc(100vw - 24px))`,
+                  }}
+                  className={`absolute top-11 sm:top-12 ${
+                    settings.leftHandedMode ? 'right-0' : 'left-0'
+                  } z-[54] max-h-[65vh] origin-top overflow-hidden rounded-2xl border border-white/12 bg-[#1a172a]/96 shadow-2xl backdrop-blur-md`}
+                >
+                <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.08] px-3 py-2">
+                  <span className="text-[11px] font-semibold tracking-wide text-[#d5d0eb]">
+                    Shape Layers
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (multiSelectMode || isMultiSelected) {
+                          clearMultiSelection();
+                        } else {
+                          setMultiSelectMode(true);
+                          if (selectedShapeId && selectedIds.length === 0) {
+                            setSelectedIds([selectedShapeId]);
+                          }
+                        }
+                      }}
+                      title={multiSelectMode || isMultiSelected ? 'Exit multi-select' : 'Select multiple shapes'}
+                      className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-semibold touch-manipulation transition-colors ${
+                        multiSelectMode || isMultiSelected
+                          ? 'border-[#8B7CF6] bg-[#8B7CF6] text-white'
+                          : 'border-white/10 bg-[#242136] text-[#d5d0eb] hover:border-[#8B7CF6]/60 hover:text-white'
+                      }`}
+                    >
+                      <CheckSquare className="h-3 w-3" />
+                      <span>{multiSelectMode || isMultiSelected ? 'Done' : 'Select'}</span>
+                    </button>
+                    {shapes.some((s) => !s.visible) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const hiddenIds = shapes.filter((s) => !s.visible).map((s) => s.id);
+                          if (hiddenIds.length > 0) onBatchUpdateShapes(hiddenIds, { visible: true }, true);
+                        }}
+                        className="h-7 rounded-lg bg-[#34D399]/15 px-2 text-[10px] font-semibold text-[#34D399] touch-manipulation hover:bg-[#34D399]/25"
+                      >
+                        Show All
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFolder((v) => !v);
+                        setNewFolderName(`Folder ${availableFolderNames.length + 1}`);
+                      }}
+                      title="Create folder"
+                      className="flex h-7 items-center gap-1 rounded-lg border border-white/10 bg-[#242136] px-2 text-[10px] font-semibold text-[#c4b5fd] touch-manipulation hover:border-[#8B7CF6]/60 hover:text-white"
+                    >
+                      <FolderPlus className="h-3 w-3" />
+                      <span>+ Folder</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLayersMenuOpen(false)}
+                      aria-label="Close layers menu"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9E99B8] touch-manipulation hover:bg-white/10 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Easy Panel Size Slider */}
+                <div className="border-b border-white/[0.06] bg-[#161424]/60 px-3 py-1.5">
+                  <label className="flex items-center gap-2 text-xs">
+                    <span className="shrink-0 text-[10px] font-medium text-[#d5d0eb]">Panel Size</span>
+                    <input
+                      type="range"
+                      min={54}
+                      max={92}
+                      step={1}
+                      value={layersPanelWidthPct}
+                      onChange={(e) => setLayersPanelWidthPct(Number(e.target.value))}
+                      aria-label="Shape Layers panel size"
+                      className="studio-slider flex-1"
+                    />
+                    <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
+                      {layersPanelWidthPct}%
+                    </span>
+                  </label>
+                </div>
+
+                {/* Inline New Folder Creator */}
+                {creatingFolder && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = newFolderName.trim();
+                      if (!trimmed) return;
+                      setCustomFolders((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+                      if (selectedShape) {
+                        onUpdateShape(selectedShape.id, { groupId: trimmed }, true);
+                      }
+                      setCreatingFolder(false);
+                      setNewFolderName('');
+                    }}
+                    className="flex items-center gap-1.5 border-b border-white/[0.08] bg-[#242136]/75 px-2.5 py-2"
+                  >
+                    <input
+                      type="text"
+                      value={newFolderName}
+                      onChange={(e) => setNewFolderName(e.target.value)}
+                      placeholder="Folder name..."
+                      autoFocus
+                      className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[#161424] px-2.5 py-1 text-xs text-white outline-none focus:border-[#8B7CF6]"
+                    />
+                    <button
+                      type="submit"
+                      className="flex h-7 items-center gap-1 rounded-lg bg-[#8B7CF6] px-2.5 text-[11px] font-semibold text-white"
+                    >
+                      <Check className="h-3 w-3" />
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingFolder(false)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 text-[#9E99B8] hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+                )}
+
+                <div className="max-h-[calc(60vh-44px)] space-y-1.5 overflow-y-auto p-2">
+                  {layerEntries.map((entry) => {
+                    const renderLayerRow = (sh: MappedShape, nested: boolean) => {
+                      const isSel = isMultiSelected || multiSelectMode ? selectedIdSet.has(sh.id) : sh.id === selectedShapeId;
+                      const isRenaming = renamingShapeId === sh.id;
+                      const showFolderPick = folderPickerShapeId === sh.id;
+                      const layerPosIdx = sortedShapesDesc.findIndex((x) => x.id === sh.id);
+                      const canMoveUp = layerPosIdx > 0;
+                      const canMoveDown = layerPosIdx >= 0 && layerPosIdx < sortedShapesDesc.length - 1;
+
+                      return (
+                        <div
+                          key={sh.id}
+                          className={`rounded-xl border transition-colors ${
+                            nested
+                              ? isSel
+                                ? 'border-[#8B7CF6]/55 bg-[#8B7CF6]/20 text-white'
+                                : 'border-transparent bg-white/[0.02] text-[#d5d0eb] hover:bg-white/[0.06]'
+                              : isSel
+                                ? 'border-[#8B7CF6]/55 bg-[#8B7CF6]/20 text-white'
+                                : 'border-white/[0.06] bg-[#242136]/65 text-[#d5d0eb] hover:bg-[#2c2842]/80'
+                          } ${!sh.visible ? 'opacity-55' : ''}`}
+                        >
+                          <div className="flex items-center gap-1 px-2 py-1.5">
+                            {isRenaming ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const nextName = renameDraft.trim();
+                                  if (nextName) onUpdateShape(sh.id, { name: nextName }, true);
+                                  setRenamingShapeId(null);
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-1"
+                              >
+                                <input
+                                  type="text"
+                                  value={renameDraft}
+                                  onChange={(e) => setRenameDraft(e.target.value)}
+                                  autoFocus
+                                  className="min-w-0 flex-1 rounded-md border border-[#8B7CF6] bg-[#161424] px-2 py-1 text-xs text-white outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#8B7CF6] text-white"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                              </form>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => handleShapeRowSelect(sh.id, e.shiftKey || e.metaKey || e.ctrlKey)}
+                                className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
+                              >
+                                {(multiSelectMode || isMultiSelected) && (
+                                  isSel ? (
+                                    <CheckSquare className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                                  ) : (
+                                    <Square className="h-4 w-4 shrink-0 text-[#9E99B8]" />
+                                  )
+                                )}
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                                  style={{ backgroundColor: sh.isMask ? '#000000' : sh.effect.color }}
+                                />
+                                <span className="truncate text-xs font-medium">{sh.name}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              title={sh.visible ? 'Hide layer' : 'Show layer'}
+                              aria-label={sh.visible ? `Hide ${sh.name}` : `Show ${sh.name}`}
+                              onClick={() => onUpdateShape(sh.id, { visible: !sh.visible }, true)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
+                            >
+                              {sh.visible ? (
+                                <Eye className="h-4 w-4 text-[#34D399]" />
+                              ) : (
+                                <EyeOff className="h-4 w-4" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title={sh.locked ? 'Unlock layer' : 'Lock layer'}
+                              aria-label={sh.locked ? `Unlock ${sh.name}` : `Lock ${sh.name}`}
+                              onClick={() => onUpdateShape(sh.id, { locked: !sh.locked }, true)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
+                            >
+                              {sh.locked ? (
+                                <Lock className="h-3.5 w-3.5 text-amber-300" />
+                              ) : (
+                                <Unlock className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          {/* Functional Layer Controls when selected (Order, Folder, Rename, Duplicate, Delete) */}
+                          {isSel && !isRenaming && (
+                            <div className="space-y-1.5 border-t border-white/[0.08] px-2 py-1.5">
+                              <div className="flex items-center justify-between gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!canMoveUp}
+                                  onClick={() => onReorderShape(sh.id, 'down')}
+                                  title="Bring layer forward"
+                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15 disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canMoveDown}
+                                  onClick={() => onReorderShape(sh.id, 'up')}
+                                  title="Send layer backward"
+                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15 disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFolderPickerShapeId((prev) => (prev === sh.id ? null : sh.id))
+                                  }
+                                  title="Move to folder"
+                                  className={`flex h-7 flex-1 items-center justify-center rounded-lg ${
+                                    showFolderPick
+                                      ? 'bg-[#8B7CF6] text-white'
+                                      : 'bg-white/[0.06] text-[#c4b5fd] hover:bg-white/15'
+                                  }`}
+                                >
+                                  <FolderInput className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingShapeId(sh.id);
+                                    setRenameDraft(sh.name);
+                                  }}
+                                  title="Rename layer"
+                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDuplicateShape(sh.id)}
+                                  title="Duplicate layer"
+                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-white/[0.06] text-[#d5d0eb] hover:bg-white/15"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteShape(sh.id)}
+                                  title="Delete layer"
+                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-[#ef4444]/15 text-[#f87171] hover:bg-[#ef4444]/25"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              {showFolderPick && (
+                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                  {availableFolderNames.map((fn) => (
+                                    <button
+                                      key={fn}
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateShape(sh.id, { groupId: fn }, true);
+                                        setFolderPickerShapeId(null);
+                                      }}
+                                      className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                                        sh.groupId === fn
+                                          ? 'border-[#8B7CF6] bg-[#8B7CF6]/30 text-white'
+                                          : 'border-white/10 bg-[#161424] text-[#d5d0eb] hover:border-[#8B7CF6]/60'
+                                      }`}
+                                    >
+                                      {fn}
+                                    </button>
+                                  ))}
+                                  {sh.groupId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateShape(sh.id, { groupId: undefined }, true);
+                                        setFolderPickerShapeId(null);
+                                      }}
+                                      className="rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10px] text-[#f87171]"
+                                    >
+                                      Remove from folder
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCreatingFolder(true);
+                                      setNewFolderName(`Folder ${availableFolderNames.length + 1}`);
+                                      setFolderPickerShapeId(null);
+                                    }}
+                                    className="rounded-md border border-dashed border-[#8B7CF6]/60 px-2 py-0.5 text-[10px] text-[#c4b5fd]"
+                                  >
+                                    + New
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    };
+
+                    if (entry.kind === 'folder') {
+                      const isCollapsed = Boolean(collapsedFolders[entry.id]);
+                      const anyVisible = entry.items.some((s) => s.visible);
+                      const allLocked = entry.items.length > 0 && entry.items.every((s) => s.locked);
+                      const containsSelected = entry.items.some((s) => s.id === selectedShapeId);
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`rounded-xl border transition-colors ${
+                            containsSelected
+                              ? 'border-[#8B7CF6]/45 bg-[#242136]/85'
+                              : 'border-white/[0.08] bg-[#242136]/55'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1 px-2 py-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedFolders((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9E99B8]" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9E99B8]" />
+                              )}
+                              {isCollapsed ? (
+                                <Folder className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                              ) : (
+                                <FolderOpen className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                              )}
+                              <span className="truncate text-xs font-semibold text-white">
+                                {entry.title}
+                              </span>
+                              <span className="rounded-full bg-white/10 px-1.5 text-[10px] text-[#9E99B8]">
+                                {entry.items.length}
+                              </span>
+                            </button>
+                            {entry.items.length > 0 && (
+                              <>
+                                {(multiSelectMode || isMultiSelected) ? (
+                                  <button
+                                    type="button"
+                                    title={`Toggle all shapes in ${entry.title}`}
+                                    aria-label={`Toggle select all in ${entry.title}`}
+                                    onClick={() => toggleFolderSelection(entry.items.map((s) => s.id))}
+                                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                                      entry.items.every((s) => selectedIdSet.has(s.id))
+                                        ? 'bg-[#8B7CF6]/25 text-[#c4b5fd]'
+                                        : 'text-[#9E99B8] hover:bg-white/10 hover:text-white'
+                                    }`}
+                                  >
+                                    {entry.items.every((s) => selectedIdSet.has(s.id)) ? (
+                                      <CheckSquare className="h-4 w-4 text-[#8B7CF6]" />
+                                    ) : (
+                                      <Square className="h-4 w-4" />
+                                    )}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    title={`Select & move all in ${entry.title}`}
+                                    aria-label={`Move all shapes in ${entry.title}`}
+                                    onClick={() => selectFolderIds(entry.items.map((s) => s.id))}
+                                    className="flex h-8 items-center gap-1 rounded-lg border border-[#8B7CF6]/35 bg-[#8B7CF6]/15 px-2 text-[10px] font-semibold text-[#c4b5fd] hover:bg-[#8B7CF6]/30 hover:text-white"
+                                  >
+                                    <Move className="h-3.5 w-3.5" />
+                                    <span>All</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  title={anyVisible ? `Hide ${entry.title}` : `Show ${entry.title}`}
+                                  onClick={() => {
+                                    onBatchUpdateShapes(
+                                      entry.items.map((s) => s.id),
+                                      { visible: !anyVisible },
+                                      true,
+                                    );
+                                  }}
+                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
+                                >
+                                  {anyVisible ? (
+                                    <Eye className="h-4 w-4 text-[#34D399]" />
+                                  ) : (
+                                    <EyeOff className="h-4 w-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  title={allLocked ? `Unlock ${entry.title}` : `Lock ${entry.title}`}
+                                  onClick={() => {
+                                    onBatchUpdateShapes(
+                                      entry.items.map((s) => s.id),
+                                      { locked: !allLocked },
+                                      true,
+                                    );
+                                  }}
+                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
+                                >
+                                  {allLocked ? (
+                                    <Lock className="h-3.5 w-3.5 text-amber-300" />
+                                  ) : (
+                                    <Unlock className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </>
+                            )}
+                            {entry.custom && (
+                              <button
+                                type="button"
+                                title="Ungroup folder"
+                                onClick={() => {
+                                  if (entry.items.length > 0) {
+                                    onBatchUpdateShapes(
+                                      entry.items.map((s) => s.id),
+                                      { groupId: undefined },
+                                      true,
+                                    );
+                                  }
+                                  setCustomFolders((prev) => prev.filter((f) => f !== entry.title));
+                                }}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-[#f87171]"
+                              >
+                                <FolderMinus className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {!isCollapsed && (
+                            <div className="ml-3 space-y-1 border-l border-white/10 pb-2 pl-2 pr-1.5">
+                              {entry.items.length === 0 ? (
+                                <p className="px-2 py-1 text-[10px] text-[#9E99B8]">
+                                  Empty folder — select a shape & tap folder icon to move it here
+                                </p>
+                              ) : (
+                                entry.items.map((sh) => renderLayerRow(sh, true))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    return renderLayerRow(entry.shape, false);
+                  })}
+                </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1" />
+          )}
+
+          {/* Right: Undo / Redo / Checkerboard pill + Magnifying Glass zoom + Quick Hide */}
+          <div
+            className={`pointer-events-auto relative z-[51] flex shrink-0 flex-col ${
+              settings.leftHandedMode ? 'items-start' : 'items-end'
             }`}
           >
-            <Search className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
-            {isZoomModified && (
-              <span className="absolute -bottom-1.5 rounded-full bg-[#8B7CF6] px-1.5 text-[9px] font-bold leading-tight text-white shadow">
-                {Math.round(viewZoom.zoom * 100)}%
-              </span>
+            <div className="flex items-center gap-1 sm:gap-2">
+              <div className="flex items-center gap-0.5 rounded-full border border-white/10 bg-[#242136]/92 p-0.5 shadow-xl backdrop-blur-sm sm:gap-1 sm:p-1">
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  disabled={!canUndo}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10 disabled:opacity-30 sm:h-9 sm:w-9"
+                >
+                  <Undo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onRedo}
+                  disabled={!canRedo}
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10 disabled:opacity-30 sm:h-9 sm:w-9"
+                >
+                  <Redo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                </button>
+                <div className="mx-0.5 h-4 w-px bg-white/10 sm:h-5" />
+                <button
+                  type="button"
+                  onClick={onToggleMapChecker}
+                  title={showMapChecker ? 'Showing checkerboard preview (tap for live visuals)' : 'Show alignment checkerboard'}
+                  aria-label="Toggle checkerboard preview"
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors sm:h-9 sm:w-9 ${
+                    showMapChecker
+                      ? 'bg-[#8B7CF6] text-white'
+                      : 'text-[#9E99B8] hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Grid className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setZoomMenuOpen((v) => {
+                    const next = !v;
+                    if (next) setLayersMenuOpen(false);
+                    return next;
+                  });
+                }}
+                title={`Zoom canvas (${Math.round(viewZoom.zoom * 100)}%)`}
+                aria-label="Zoom canvas"
+                className={`relative flex h-9 w-9 items-center justify-center rounded-full border shadow-xl backdrop-blur-sm transition-colors sm:h-11 sm:w-11 ${
+                  zoomMenuOpen || isZoomModified
+                    ? 'border-[#8B7CF6]/80 bg-[#2c2842]/95 text-white'
+                    : 'border-white/10 bg-[#242136]/92 text-white hover:bg-[#2c2842]'
+                }`}
+              >
+                <Search className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
+                {isZoomModified && (
+                  <span className="absolute -bottom-1.5 rounded-full bg-[#8B7CF6] px-1.5 text-[9px] font-bold leading-tight text-white shadow">
+                    {Math.round(viewZoom.zoom * 100)}%
+                  </span>
+                )}
+              </button>
+
+              {/* Quick Hide Button for Top Toolbar */}
+              <button
+                type="button"
+                onClick={() => {
+                  setTopToolsHidden(true);
+                  setZoomMenuOpen(false);
+                }}
+                title="Hide top tools (clear canvas view)"
+                aria-label="Hide top toolbar"
+                className="flex h-9 w-8 items-center justify-center rounded-full border border-white/10 bg-[#242136]/92 text-[#9E99B8] shadow-xl backdrop-blur-sm transition-colors hover:bg-white/10 hover:text-white active:bg-white/20 sm:h-11 sm:w-10"
+              >
+                <ChevronUp className="h-4 w-4" />
+              </button>
+            </div>
+
+            {zoomMenuOpen && (
+              <div
+                className={`pointer-events-auto absolute top-full mt-2 z-[51] ${
+                  settings.leftHandedMode ? 'left-0' : 'right-0'
+                } flex max-w-[calc(100vw-24px)] items-center gap-1 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md sm:gap-1.5 sm:px-2.5 sm:py-2`}
+              >
+                <button
+                  type="button"
+                  onClick={() => adjustZoom(-0.2)}
+                  disabled={viewZoom.zoom <= 0.36}
+                  title="Zoom out"
+                  aria-label="Zoom out"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-white transition-colors hover:bg-white/15 disabled:opacity-35"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+
+                <input
+                  type="range"
+                  min={35}
+                  max={300}
+                  step={5}
+                  value={Math.round(viewZoom.zoom * 100)}
+                  onChange={(e) => setZoomLevel(Number(e.target.value) / 100)}
+                  aria-label="Canvas zoom percentage"
+                  className="w-20 accent-[#8B7CF6] sm:w-32"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => adjustZoom(0.2)}
+                  disabled={viewZoom.zoom >= 2.99}
+                  title="Zoom in"
+                  aria-label="Zoom in"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-white transition-colors hover:bg-white/15 disabled:opacity-35"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+
+                <div className="mx-0.5 h-5 w-px shrink-0 bg-white/10" />
+
+                <button
+                  type="button"
+                  onClick={() => setPanMode((v) => !v)}
+                  title={panMode ? 'Pan mode active (drag canvas to move)' : 'Drag canvas to pan'}
+                  aria-label="Toggle canvas pan mode"
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                    panMode
+                      ? 'bg-[#8B7CF6] text-white'
+                      : 'bg-white/[0.06] text-[#9E99B8] hover:bg-white/15 hover:text-white'
+                  }`}
+                >
+                  <Hand className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    animateZoomTo({ zoom: 1, pan: { x: 0, y: 0 } });
+                    setPanMode(false);
+                  }}
+                  title="Reset zoom to 100%"
+                  aria-label="Reset zoom"
+                  className="flex h-8 shrink-0 items-center gap-1 rounded-xl bg-white/[0.06] px-2 text-[11px] font-semibold text-[#d5d0eb] transition-colors hover:bg-white/15 hover:text-white"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{Math.round(viewZoom.zoom * 100)}%</span>
+                </button>
+              </div>
             )}
-          </button>
-        </div>
-
-        {zoomMenuOpen && (
-          <div className="flex items-center gap-1.5 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-2.5 py-2 shadow-2xl backdrop-blur-md">
-            <button
-              type="button"
-              onClick={() => adjustZoom(-0.2)}
-              disabled={viewZoom.zoom <= 0.36}
-              title="Zoom out"
-              aria-label="Zoom out"
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.06] text-white transition-colors hover:bg-white/15 disabled:opacity-35"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-
-            <input
-              type="range"
-              min={35}
-              max={300}
-              step={5}
-              value={Math.round(viewZoom.zoom * 100)}
-              onChange={(e) => setZoomLevel(Number(e.target.value) / 100)}
-              aria-label="Canvas zoom percentage"
-              className="w-24 accent-[#8B7CF6] sm:w-32"
-            />
-
-            <button
-              type="button"
-              onClick={() => adjustZoom(0.2)}
-              disabled={viewZoom.zoom >= 2.99}
-              title="Zoom in"
-              aria-label="Zoom in"
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.06] text-white transition-colors hover:bg-white/15 disabled:opacity-35"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
-
-            <div className="mx-0.5 h-5 w-px bg-white/10" />
-
-            <button
-              type="button"
-              onClick={() => setPanMode((v) => !v)}
-              title={panMode ? 'Pan mode active (drag canvas to move)' : 'Drag canvas to pan'}
-              aria-label="Toggle canvas pan mode"
-              className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-                panMode
-                  ? 'bg-[#8B7CF6] text-white'
-                  : 'bg-white/[0.06] text-[#9E99B8] hover:bg-white/15 hover:text-white'
-              }`}
-            >
-              <Hand className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                animateZoomTo({ zoom: 1, pan: { x: 0, y: 0 } });
-                setPanMode(false);
-              }}
-              title="Reset zoom to 100%"
-              aria-label="Reset zoom"
-              className="flex h-8 items-center gap-1 rounded-xl bg-white/[0.06] px-2 text-[11px] font-semibold text-[#d5d0eb] transition-colors hover:bg-white/15 hover:text-white"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>{Math.round(viewZoom.zoom * 100)}%</span>
-            </button>
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setTopToolsHidden(false)}
+          style={isSplitMode && size.top > 0 ? { top: `${size.top + 12}px` } : undefined}
+          title="Show top tools (Layers, Undo, Redo, Zoom)"
+          aria-label="Show top toolbar"
+          className={`pointer-events-auto absolute top-3 z-40 flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-[#242136]/90 px-3 text-xs font-semibold text-white shadow-xl backdrop-blur-sm hover:bg-[#2c2842] active:scale-95 transition-all ${
+            settings.leftHandedMode ? 'left-3' : 'right-3'
+          }`}
+        >
+          <ChevronDown className="h-3.5 w-3.5 text-[#8B7CF6]" />
+          <span>Tools</span>
+        </button>
+      )}
 
       {/* Bottom Dock: fixed full-width at the bottom of the full stage viewport even in Split Preview */}
-      {!hideBottomDock && autoHideDock && !dockRevealed && (
+      {!hideBottomDock && ((autoHideDock && !dockRevealed) || isBottomDockHidden) && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           style={{
-            marginRight: 'var(--lumen-editor-bar-margin, 12px)',
+            marginLeft: settings.leftHandedMode ? 'var(--lumen-editor-bar-margin, 12px)' : undefined,
+            marginRight: settings.leftHandedMode ? undefined : 'var(--lumen-editor-bar-margin, 12px)',
             marginBottom: 'calc(var(--lumen-editor-bar-margin, 12px) + env(safe-area-inset-bottom, 0px))',
           }}
-          className="pointer-events-auto absolute bottom-0 right-0 z-[38] flex items-center gap-1.5"
+          className={`lumen-spring-up pointer-events-auto absolute bottom-0 z-[38] flex items-center gap-1.5 ${
+            settings.leftHandedMode ? 'left-0' : 'right-0'
+          }`}
         >
           <button
             type="button"
-            onClick={() => setDockRevealed(true)}
-            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#14111d]/92 px-3 text-[11px] font-semibold text-[#d5d0eb] shadow-xl backdrop-blur-md hover:border-[#9d7bfa]/60 hover:text-white"
+            onClick={() => {
+              if (autoHideDock && !dockRevealed) setDockRevealed(true);
+              if (isBottomDockHidden) toggleBottomDockHidden();
+            }}
+            aria-label="Show bottom editor bar"
+            title="Show bottom editor bar"
+            className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-[#14111d]/92 px-3.5 text-xs font-semibold text-[#d5d0eb] shadow-xl backdrop-blur-md transition-all hover:border-[#9d7bfa]/60 hover:text-white active:scale-95"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#9d7bfa]" />
+            <ChevronUp className="h-3.5 w-3.5 text-[#9d7bfa]" />
             <span>Bar</span>
           </button>
           <button
@@ -3075,21 +3738,28 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={onOpenAddSheet}
             aria-label="Add shape"
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#9d7bfa] text-white shadow-lg shadow-[#9d7bfa]/25 touch-manipulation hover:bg-[#8c67f8] active:bg-[#7b58f2]"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#9d7bfa] text-white shadow-lg shadow-[#9d7bfa]/25 touch-manipulation hover:bg-[#8c67f8] active:bg-[#7b58f2]"
           >
             <Plus className="h-5 w-5 stroke-[2.4]" />
           </button>
         </div>
       )}
 
-      {!hideBottomDock && (!autoHideDock || dockRevealed) && (
+      {!hideBottomDock && !isBottomDockHidden && (!autoHideDock || dockRevealed) && (
       <div
+        ref={bottomDockRef}
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-[38] flex max-w-full flex-col"
+        className="lumen-spring-up pointer-events-none absolute inset-x-0 bottom-0 z-[38] flex max-w-full flex-col"
       >
         {/* Sub-Panel: Round Corners */}
-        {!isMultiSelected && selectedShape && activeTool === 'round' && (
-          <div className="pointer-events-auto mx-3 mb-2 flex items-center gap-3 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-4 py-3 shadow-2xl backdrop-blur-sm">
+        {!editorCollapsed && !isMultiSelected && selectedShape && activeTool === 'round' && (
+          <div
+            style={{
+              marginLeft: 'var(--lumen-editor-bar-margin, 12px)',
+              marginRight: 'var(--lumen-editor-bar-margin, 12px)',
+            }}
+            className="pointer-events-auto mb-2 flex items-center gap-3 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-4 py-3 shadow-2xl backdrop-blur-sm"
+          >
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#8B7CF6]/20 text-[#8B7CF6]">
               <div className="grid h-5 w-5 grid-cols-2 gap-0.5">
                 <span className="rounded-tl-md bg-[#8B7CF6]" />
@@ -3121,8 +3791,14 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         )}
 
         {/* Sub-Panel: Bend Curvature + Reset Edge Curves */}
-        {!isMultiSelected && selectedShape && activeTool === 'bend' && (
-          <div className="pointer-events-auto mx-3 mb-2 flex items-center gap-3 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-4 py-3 shadow-2xl backdrop-blur-sm">
+        {!editorCollapsed && !isMultiSelected && selectedShape && activeTool === 'bend' && (
+          <div
+            style={{
+              marginLeft: 'var(--lumen-editor-bar-margin, 12px)',
+              marginRight: 'var(--lumen-editor-bar-margin, 12px)',
+            }}
+            className="pointer-events-auto mb-2 flex items-center gap-3 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 px-4 py-3 shadow-2xl backdrop-blur-sm"
+          >
             <span className="text-xs font-semibold text-[#d5d0eb]">Bend</span>
             <input
               type="range"
@@ -3160,8 +3836,14 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
         )}
 
         {/* Sub-Panel: Flip & Rotate Quick Actions */}
-        {!isMultiSelected && selectedShape && activeTool === 'flip' && (
-          <div className="pointer-events-auto mx-3 mb-2 grid grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 p-1.5 shadow-2xl backdrop-blur-sm">
+        {!editorCollapsed && !isMultiSelected && selectedShape && activeTool === 'flip' && (
+          <div
+            style={{
+              marginLeft: 'var(--lumen-editor-bar-margin, 12px)',
+              marginRight: 'var(--lumen-editor-bar-margin, 12px)',
+            }}
+            className="pointer-events-auto mb-2 grid grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-[#1e1b2e]/95 p-1.5 shadow-2xl backdrop-blur-sm"
+          >
             <button
               type="button"
               onClick={() =>
@@ -3210,6 +3892,326 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
             </button>
           </div>
         )}
+
+        {/* Sub-Panel: Live Visual Background Removal (Luma / Chroma Key) */}
+        {!editorCollapsed && !isMultiSelected && selectedShape && activeTool === 'bg_remove' && (() => {
+          const ck = selectedShape.chromaKey ?? {
+            enabled: false,
+            mode: 'luma' as const,
+            color: '#000000',
+            tolerance: 0.14,
+            softness: 0.12,
+            despill: 0.35,
+            invert: false,
+          };
+          const activeMode = ck.mode ?? 'chroma';
+          const presets: Array<{
+            label: string;
+            color: string;
+            mode: 'luma' | 'chroma';
+            tolerance: number;
+            softness: number;
+            despill: number;
+            swatchClass: string;
+          }> = [
+            {
+              label: 'Black',
+              color: '#000000',
+              mode: 'luma',
+              tolerance: 0.14,
+              softness: 0.12,
+              despill: 0.35,
+              swatchClass: 'bg-black border-white/30',
+            },
+            {
+              label: 'White',
+              color: '#ffffff',
+              mode: 'luma',
+              tolerance: 0.16,
+              softness: 0.12,
+              despill: 0.25,
+              swatchClass: 'bg-white border-black/20',
+            },
+            {
+              label: 'Green',
+              color: '#00ff00',
+              mode: 'chroma',
+              tolerance: 0.32,
+              softness: 0.14,
+              despill: 0.5,
+              swatchClass: 'bg-[#00ff00] border-white/20',
+            },
+            {
+              label: 'Blue',
+              color: '#0044ff',
+              mode: 'chroma',
+              tolerance: 0.32,
+              softness: 0.14,
+              despill: 0.5,
+              swatchClass: 'bg-[#0044ff] border-white/20',
+            },
+          ];
+          const applyPatch = (patch: Partial<typeof ck>, recordHistory = false) => {
+            onUpdateShape(
+              selectedShape.id,
+              {
+                chromaKey: {
+                  enabled: ck.enabled,
+                  mode: activeMode,
+                  color: ck.color,
+                  tolerance: ck.tolerance,
+                  softness: ck.softness,
+                  despill: ck.despill ?? 0,
+                  invert: Boolean(ck.invert),
+                  ...patch,
+                },
+              },
+              recordHistory,
+            );
+          };
+          return (
+            <div
+              style={{
+                marginLeft: 'var(--lumen-editor-bar-margin, 12px)',
+                marginRight: 'var(--lumen-editor-bar-margin, 12px)',
+              }}
+              className="pointer-events-auto mb-2 space-y-2 rounded-2xl border border-white/10 bg-[#1a1628]/95 p-2.5 shadow-2xl backdrop-blur-md"
+            >
+              {/* Header row */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Scissors className="h-3.5 w-3.5 shrink-0 text-[#f472b6]" />
+                  <span className="truncate text-[11px] font-semibold text-white">Remove BG</span>
+                  <button
+                    type="button"
+                    onClick={() => applyPatch({ enabled: !ck.enabled }, true)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                      ck.enabled
+                        ? 'bg-[#34D399]/20 text-[#34D399] ring-1 ring-[#34D399]/40'
+                        : 'bg-white/[0.08] text-[#9E99B8] hover:text-white'
+                    }`}
+                  >
+                    {ck.enabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onToggleBgKeyChecker && (
+                    <button
+                      type="button"
+                      onClick={onToggleBgKeyChecker}
+                      title="Toggle transparency checkerboard preview behind stage"
+                      className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-medium transition-colors ${
+                        bgKeyChecker
+                          ? 'bg-[#8B7CF6]/25 text-[#d8b4fe] ring-1 ring-[#8B7CF6]/45'
+                          : 'bg-white/[0.06] text-[#c7c2df] hover:bg-white/12'
+                      }`}
+                    >
+                      <Grid className="h-3 w-3" />
+                      Grid
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => applyPatch({ invert: !ck.invert, enabled: true }, true)}
+                    className={`rounded-lg px-2 py-1 text-[10px] font-medium transition-colors ${
+                      ck.invert
+                        ? 'bg-[#f472b6]/25 text-[#f9a8d4] ring-1 ring-[#f472b6]/40'
+                        : 'bg-white/[0.06] text-[#c7c2df] hover:bg-white/12'
+                    }`}
+                  >
+                    Invert
+                  </button>
+                  {ck.enabled && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateShape(
+                          selectedShape.id,
+                          {
+                            chromaKey: {
+                              enabled: false,
+                              mode: 'luma',
+                              color: '#000000',
+                              tolerance: 0.14,
+                              softness: 0.12,
+                              despill: 0.35,
+                              invert: false,
+                            },
+                          },
+                          true,
+                        )
+                      }
+                      className="rounded-lg bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-[#c4b5fd] hover:bg-white/12"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTool('none')}
+                    aria-label="Close Remove BG panel"
+                    className="flex h-6 w-6 items-center justify-center rounded-lg text-[#9E99B8] hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Presets + Mode + Custom Color row */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {presets.map((preset) => {
+                  const isActive =
+                    ck.enabled &&
+                    ck.color.toLowerCase() === preset.color &&
+                    activeMode === preset.mode;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        applyPatch(
+                          {
+                            enabled: true,
+                            color: preset.color,
+                            mode: preset.mode,
+                            tolerance: preset.tolerance,
+                            softness: preset.softness,
+                            despill: preset.despill,
+                          },
+                          true,
+                        )
+                      }
+                      className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                        isActive
+                          ? 'border-[#34D399] bg-[#34D399]/18 text-white'
+                          : 'border-white/10 bg-[#120f1c] text-[#c7c2df] hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <span className={`h-2.5 w-2.5 rounded-full border ${preset.swatchClass}`} />
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                <label
+                  title="Pick custom background color"
+                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-[#120f1c] px-1.5 py-0.5 text-[10px] font-medium text-[#c7c2df] hover:bg-white/[0.08]"
+                >
+                  <input
+                    type="color"
+                    value={ck.color}
+                    onChange={(e) =>
+                      applyPatch(
+                        {
+                          enabled: true,
+                          color: e.target.value,
+                          mode: 'chroma',
+                        },
+                        false,
+                      )
+                    }
+                    aria-label="Pick background color to remove"
+                    className="h-4 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
+                  />
+                  Pick
+                </label>
+                <div className="ml-auto flex shrink-0 overflow-hidden rounded-lg border border-white/10 bg-[#120f1c]">
+                  <button
+                    type="button"
+                    onClick={() => applyPatch({ mode: 'luma', enabled: true }, true)}
+                    className={`px-2 py-1 text-[10px] font-semibold ${
+                      activeMode === 'luma'
+                        ? 'bg-[#8B7CF6] text-white'
+                        : 'text-[#9E99B8] hover:text-white'
+                    }`}
+                  >
+                    Luma
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPatch({ mode: 'chroma', enabled: true }, true)}
+                    className={`px-2 py-1 text-[10px] font-semibold ${
+                      activeMode === 'chroma'
+                        ? 'bg-[#8B7CF6] text-white'
+                        : 'text-[#9E99B8] hover:text-white'
+                    }`}
+                  >
+                    Color
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Sliders */}
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 sm:gap-3">
+                <label className="flex items-center gap-2 text-[10px]">
+                  <span className="w-14 shrink-0 text-[#b7b1cf]">Strength</span>
+                  <input
+                    type="range"
+                    min={0.01}
+                    max={0.85}
+                    step={0.01}
+                    value={ck.tolerance}
+                    onChange={(e) =>
+                      applyPatch({ enabled: true, tolerance: parseFloat(e.target.value) })
+                    }
+                    className="studio-slider flex-1"
+                  />
+                  <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
+                    {Math.round(ck.tolerance * 100)}%
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-[10px]">
+                  <span className="w-14 shrink-0 text-[#b7b1cf]">Soft</span>
+                  <input
+                    type="range"
+                    min={0.01}
+                    max={0.45}
+                    step={0.01}
+                    value={ck.softness}
+                    onChange={(e) =>
+                      applyPatch({ enabled: true, softness: parseFloat(e.target.value) })
+                    }
+                    className="studio-slider studio-slider-emerald flex-1"
+                  />
+                  <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
+                    {Math.round(ck.softness * 100)}%
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-[10px]">
+                  <span className="w-14 shrink-0 text-[#b7b1cf]">Clean Edge</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={ck.despill ?? 0.35}
+                    onChange={(e) =>
+                      applyPatch({ enabled: true, despill: parseFloat(e.target.value) })
+                    }
+                    className="studio-slider flex-1"
+                  />
+                  <span className="w-8 text-right font-mono text-[10px] tabular-nums text-white">
+                    {Math.round((ck.despill ?? 0.35) * 100)}%
+                  </span>
+                </label>
+              </div>
+
+              {/* Optional secondary action for static image brush cutout */}
+              {onOpenBgRemover &&
+                (selectedShape.visualSource === 'image' || selectedShape.type === 'png') &&
+                selectedShape.mediaDataUrl && (
+                  <div className="flex items-center justify-end border-t border-white/[0.06] pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenBgRemover(selectedShape)}
+                      className="rounded-lg bg-white/[0.06] px-2.5 py-1 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/12 hover:text-white"
+                    >
+                      Open Brush / Wand Editor
+                    </button>
+                  </div>
+                )}
+            </div>
+          );
+        })()}
 
         {/* Contextual Action Bar: Pick Mode Bar, Group Multi-Select Actions, OR Single-Shape Tools */}
         {pickMode ? (
@@ -3367,101 +4369,163 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
               Done
             </button>
           </div>
-        ) : selectedShape && (
+        ) : selectedShape && !editorCollapsed ? (
           <div
             style={{
               marginLeft: 'var(--lumen-editor-bar-margin, 12px)',
               marginRight: 'var(--lumen-editor-bar-margin, 12px)',
             }}
-            className="pointer-events-auto mb-2 flex items-center gap-1 overflow-x-auto no-scrollbar rounded-2xl border border-white/[0.08] bg-[#14111d]/92 px-2 py-1.5 shadow-xl backdrop-blur-md"
+            className="pointer-events-auto relative mb-2 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#14111d]/92 shadow-xl backdrop-blur-md"
           >
-            <button
-              type="button"
-              onClick={() => onDuplicateShape(selectedShape.id)}
-              className="flex min-w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06]"
-            >
-              <Copy className="h-4 w-4" />
-              Duplicate
-            </button>
-            <button
-              type="button"
-              onClick={() => onDeleteShape(selectedShape.id)}
-              className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#f87171] hover:bg-[#ef4444]/10"
-            >
-              <Trash2 className="h-4 w-4" />
-              Delete
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateShape(selectedShape.id, { visible: !selectedShape.visible }, true)}
-              className="flex min-w-[46px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06]"
-            >
-              {selectedShape.visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4 text-[#34D399]" />}
-              {selectedShape.visible ? 'Hide' : 'Show'}
-            </button>
-            {selectedShape.type !== 'circle' && selectedShape.type !== 'outline' && (
+            <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar px-1.5 py-1.5 pr-6 sm:gap-1 sm:px-2 sm:pr-2">
               <button
                 type="button"
-                onClick={() => setActiveTool((v) => (v === 'round' ? 'none' : 'round'))}
-                className={`flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium ${
-                  activeTool === 'round' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
+                onClick={() => setEditorCollapsed(true)}
+                aria-label="Collapse editor bar"
+                title="Collapse editor bar"
+                className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium text-[#9E99B8] hover:bg-white/[0.06] hover:text-white whitespace-nowrap sm:min-w-[54px] sm:px-2"
+              >
+                <ChevronDown className="h-4 w-4" />
+                Collapse
+              </button>
+              <div className="mx-0.5 h-6 w-px shrink-0 bg-white/10" />
+              <button
+                type="button"
+                onClick={() => onDuplicateShape(selectedShape.id)}
+                className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] whitespace-nowrap sm:min-w-[54px] sm:px-2"
+              >
+                <Copy className="h-4 w-4" />
+                Duplicate
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteShape(selectedShape.id)}
+                className="flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium text-[#f87171] hover:bg-[#ef4444]/10 whitespace-nowrap sm:min-w-[48px] sm:px-2"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateShape(selectedShape.id, { visible: !selectedShape.visible }, true)}
+                aria-label={selectedShape.visible ? 'Hide selected shape' : 'Show selected shape'}
+                className="flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] whitespace-nowrap sm:min-w-[52px] sm:px-2"
+              >
+                {selectedShape.visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4 text-[#34D399]" />}
+                {selectedShape.visible ? 'Hide' : 'Show'}
+              </button>
+              {selectedShape.type !== 'circle' && selectedShape.type !== 'outline' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTool((v) => (v === 'round' ? 'none' : 'round'))}
+                  className={`flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium whitespace-nowrap sm:min-w-[48px] sm:px-2 ${
+                    activeTool === 'round' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="relative h-4 w-4 rounded-sm border border-dashed border-current" />
+                  <span>
+                    Round
+                    {(selectedShape.cornerRadius ?? 0) > 0.01 ? ' •' : ''}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTool((v) => (v === 'point' ? 'none' : 'point'))}
+                className={`flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 text-[10px] font-medium whitespace-nowrap sm:min-w-[46px] sm:px-2 ${
+                  activeTool === 'point' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
                 }`}
               >
-                <div className="relative h-4 w-4 rounded-sm border border-dashed border-current" />
-                <span>
-                  Round
-                  {(selectedShape.cornerRadius ?? 0) > 0.01 ? ' •' : ''}
-                </span>
+                <Waypoints className="h-4 w-4" />
+                Point
               </button>
-            )}
+              <button
+                type="button"
+                onClick={handleToggleBend}
+                className={`flex min-w-[46px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium whitespace-nowrap ${
+                  activeTool === 'bend' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
+                }`}
+              >
+                <Spline className="h-4 w-4" />
+                Bend
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool((v) => (v === 'flip' ? 'none' : 'flip'))}
+                className={`flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium whitespace-nowrap ${
+                  activeTool === 'flip' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
+                }`}
+              >
+                <FlipHorizontal2 className="h-4 w-4" />
+                Flip
+              </button>
+              <button
+                type="button"
+                onClick={handleStraightenShape}
+                title="Straighten skewed corners and tilt back to a level square"
+                className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] whitespace-nowrap"
+              >
+                <Square className="h-4 w-4 text-[#34D399]" />
+                Square
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSelectVisual}
+                className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] whitespace-nowrap"
+              >
+                <Palette className="h-4 w-4 text-[#8B7CF6]" />
+                Visuals
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool((v) => (v === 'bg_remove' ? 'none' : 'bg_remove'))}
+                className={`relative flex min-w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium whitespace-nowrap ${
+                  activeTool === 'bg_remove'
+                    ? 'bg-[#8B7CF6] text-white'
+                    : 'text-[#d5d0eb] hover:bg-white/[0.06]'
+                }`}
+                title="Remove visual background live"
+              >
+                <Scissors
+                  className={`h-4 w-4 ${
+                    activeTool === 'bg_remove' ? 'text-white' : 'text-[#f472b6]'
+                  }`}
+                />
+                Remove BG
+                {selectedShape.chromaKey?.enabled && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-[#34D399]"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenInspector}
+                className="flex min-w-[50px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] lg:hidden whitespace-nowrap"
+              >
+                <SlidersHorizontal className="h-4 w-4 text-[#34D399]" />
+                More
+              </button>
+            </div>
+            {/* Right-edge scroll cue fade */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[#14111d] via-[#14111d]/75 to-transparent sm:hidden"
+            />
+          </div>
+        ) : selectedShape && editorCollapsed ? (
+          <div className="pointer-events-auto mb-1.5 flex justify-center">
             <button
               type="button"
-              onClick={() => setActiveTool((v) => (v === 'point' ? 'none' : 'point'))}
-              className={`flex min-w-[46px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium ${
-                activeTool === 'point' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
-              }`}
+              onClick={() => setEditorCollapsed(false)}
+              className="flex items-center gap-1.5 rounded-full border border-white/15 bg-[#14111d]/90 px-3.5 py-1 text-[11px] font-semibold text-[#c4b5fd] shadow-lg backdrop-blur-md hover:bg-[#242136] hover:text-white active:scale-95 transition-all"
             >
-              <Waypoints className="h-4 w-4" />
-              Point
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleBend}
-              className={`flex min-w-[46px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium ${
-                activeTool === 'bend' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
-              }`}
-            >
-              <Spline className="h-4 w-4" />
-              Bend
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTool((v) => (v === 'flip' ? 'none' : 'flip'))}
-              className={`flex min-w-[44px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium ${
-                activeTool === 'flip' ? 'bg-[#8B7CF6] text-white' : 'text-[#d5d0eb] hover:bg-white/[0.06]'
-              }`}
-            >
-              <FlipHorizontal2 className="h-4 w-4" />
-              Flip
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSelectVisual}
-              className="flex min-w-[48px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06]"
-            >
-              <Palette className="h-4 w-4 text-[#8B7CF6]" />
-              Visuals
-            </button>
-            <button
-              type="button"
-              onClick={onOpenInspector}
-              className="flex min-w-[50px] shrink-0 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-medium text-[#d5d0eb] hover:bg-white/[0.06] lg:hidden"
-            >
-              <SlidersHorizontal className="h-4 w-4 text-[#34D399]" />
-              More
+              <ChevronUp className="h-3.5 w-3.5 text-[#8B7CF6]" />
+              <span>{selectedShape.name} Tools</span>
             </button>
           </div>
-        )}
+        ) : null}
 
         {/* Floating Rounded Bottom Editor Dock */}
         {(() => {
@@ -3533,17 +4597,21 @@ export const CanvasMappingOverlay: React.FC<CanvasMappingOverlayProps> = ({
                 style={{ gap: compactDock ? '4px' : 'var(--lumen-editor-bar-gap, 8px)' }}
                 className="flex shrink-0 items-center touch-manipulation"
               >
-                {autoHideDock && dockRevealed && (
-                  <button
-                    type="button"
-                    onClick={() => setDockRevealed(false)}
-                    aria-label="Hide editor bar"
-                    title="Auto-hide bar"
-                    className="flex h-11 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#1e1a2a]/90 text-zinc-400 touch-manipulation hover:text-white active:bg-white/10"
-                  >
-                    <ChevronDown className="h-4 w-4" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (autoHideDock && dockRevealed) {
+                      setDockRevealed(false);
+                    } else {
+                      toggleBottomDockHidden();
+                    }
+                  }}
+                  aria-label="Hide bottom editor bar"
+                  title="Hide editor bar"
+                  className="flex h-11 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#1e1a2a]/90 text-zinc-400 touch-manipulation transition-colors hover:border-[#9d7bfa]/50 hover:text-white active:bg-white/10"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </button>
 
                 {!pickMode && (
                   <button

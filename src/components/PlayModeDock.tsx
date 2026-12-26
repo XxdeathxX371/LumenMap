@@ -1,26 +1,40 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
   Check,
+  CircleDashed,
+  Contrast,
   Copy,
+  Download,
+  Eclipse,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   Grid,
   Info,
+  LayoutGrid,
+  Maximize2,
   MoreVertical,
   Move,
+  MoveHorizontal,
   Palette,
   Pencil,
+  Pin,
   Plus,
+  Rainbow,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Shuffle,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   CornerPins,
@@ -31,30 +45,42 @@ import {
   MediaFitMode,
   PlayFxItem,
   PlayFxType,
+  SceneVisualSlot,
   VisualAdjustParams,
   VisualFitMode,
 } from '../types/studio';
+import { loadCustomSwatches, saveCustomSwatches } from '../utils/studioCustomization';
 import { ShapeMiniMapThumb, useSceneMiniMapData } from './ShapeMiniMapThumb';
 
 type PlayTab = 'shapes' | 'adjust' | 'fit' | 'effects';
 type FxSubTab = 'pre' | 'post' | 'about';
 
-const FX_CATALOG: Array<{ type: PlayFxType; label: string; defaultAmt: number; hasSpeed?: boolean }> = [
-  { type: 'tile', label: 'Tile', defaultAmt: 40 },
-  { type: 'slide', label: 'Slide', defaultAmt: 100, hasSpeed: true },
-  { type: 'kaleidoscope', label: 'Kaleidoscope', defaultAmt: 55 },
-  { type: 'rotate', label: 'Rotate', defaultAmt: 100, hasSpeed: true },
-  { type: 'zoom', label: 'Zoom', defaultAmt: 50 },
-  { type: 'blur', label: 'Blur', defaultAmt: 35 },
-  { type: 'bw', label: 'B&W', defaultAmt: 100 },
-  { type: 'invert', label: 'Invert', defaultAmt: 100 },
-  { type: 'color_cycle', label: 'Color Cycle', defaultAmt: 85, hasSpeed: true },
+const FX_CATALOG: Array<{
+  type: PlayFxType;
+  label: string;
+  defaultAmt: number;
+  hasSpeed?: boolean;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { type: 'tile', label: 'Tile', defaultAmt: 40, Icon: LayoutGrid },
+  { type: 'slide', label: 'Slide', defaultAmt: 100, hasSpeed: true, Icon: MoveHorizontal },
+  { type: 'kaleidoscope', label: 'Kaleidoscope', defaultAmt: 55, Icon: Snowflake },
+  { type: 'rotate', label: 'Rotate', defaultAmt: 100, hasSpeed: true, Icon: RotateCw },
+  { type: 'zoom', label: 'Zoom', defaultAmt: 50, Icon: ZoomIn },
+  { type: 'blur', label: 'Blur', defaultAmt: 35, Icon: CircleDashed },
+  { type: 'bw', label: 'B&W', defaultAmt: 100, Icon: Contrast },
+  { type: 'invert', label: 'Invert', defaultAmt: 100, Icon: Eclipse },
+  { type: 'color_cycle', label: 'Color Cycle', defaultAmt: 85, hasSpeed: true, Icon: Rainbow },
+  { type: 'mirror', label: 'Mirror', defaultAmt: 60, Icon: FlipHorizontal2 },
 ];
 
 export interface AdjustPresetItem {
   id: string;
   name: string;
   values: VisualAdjustParams;
+  color?: string;
+  secondaryColor?: string;
+  pinned?: boolean;
 }
 
 const ADJUST_PRESETS_STORAGE_KEY = 'lumenmap_adjust_presets_v1';
@@ -64,16 +90,22 @@ const DEFAULT_ADJUST_PRESETS: AdjustPresetItem[] = [
     id: 'preset_a',
     name: 'Preset A',
     values: { opacity: 100, color: 50, rainbow: 35, motion: 55, density: 50, shape: 55, warp: 10, detail: 60 },
+    color: '#8B7CF6',
+    secondaryColor: '#34D399',
   },
   {
     id: 'preset_b',
     name: 'Preset B',
     values: { opacity: 85, color: 18, rainbow: 72, motion: 70, density: 75, shape: 70, warp: 45, detail: 70 },
+    color: '#22D3EE',
+    secondaryColor: '#EC4899',
   },
   {
     id: 'preset_c',
     name: 'Preset C',
     values: { opacity: 95, color: 82, rainbow: 20, motion: 35, density: 35, shape: 80, warp: 0, detail: 80 },
+    color: '#F59E0B',
+    secondaryColor: '#8B7CF6',
   },
 ];
 
@@ -82,6 +114,9 @@ function cloneDefaultAdjustPresets(): AdjustPresetItem[] {
     id: p.id,
     name: p.name,
     values: { ...p.values },
+    color: p.color,
+    secondaryColor: p.secondaryColor,
+    pinned: p.pinned,
   }));
 }
 
@@ -104,6 +139,9 @@ function loadSavedAdjustPresets(): AdjustPresetItem[] {
           id: item.id,
           name: item.name.trim() || 'Preset',
           values: { ...DEFAULT_VISUAL_ADJUST, ...item.values },
+          color: typeof item.color === 'string' ? item.color : undefined,
+          secondaryColor: typeof item.secondaryColor === 'string' ? item.secondaryColor : undefined,
+          pinned: Boolean(item.pinned),
         });
       }
     }
@@ -288,6 +326,46 @@ export function getShapeVisualBackdrop(shape: MappedShape): {
         ...common,
         background: `radial-gradient(circle at 50% 50%, #131120 55%, ${primary} 100%)`,
       };
+    case 'audio_spectrum':
+      return {
+        ...common,
+        background: `repeating-linear-gradient(90deg, #0b0a14 0px, #0b0a14 4px, transparent 4px, transparent 8px), linear-gradient(0deg, ${secondary} 0%, ${primary} 100%)`,
+      };
+    case 'audio_waveform':
+      return {
+        ...common,
+        background: `radial-gradient(ellipse at 50% 50%, ${primary} 0%, ${secondary} 45%, #0c0a18 90%)`,
+      };
+    case 'audio_radial':
+      return {
+        ...common,
+        background: `radial-gradient(circle, #0c0a18 22%, ${primary} 38%, ${secondary} 62%, #0c0a18 84%)`,
+      };
+    case 'audio_plasma':
+      return {
+        ...common,
+        background: `linear-gradient(125deg, #0b0918 0%, ${primary} 35%, ${secondary} 68%, #0b0918 100%)`,
+      };
+    case 'audio_ribbons':
+      return {
+        ...common,
+        background: `linear-gradient(160deg, #090714 16%, ${primary} 42%, #ffffff 50%, ${secondary} 58%, #090714 84%)`,
+      };
+    case 'audio_particles':
+      return {
+        ...common,
+        background: `radial-gradient(circle at 30% 35%, ${primary} 0%, transparent 32%), radial-gradient(circle at 72% 60%, ${secondary} 0%, transparent 30%), #090714`,
+      };
+    case 'audio_vu_meter':
+      return {
+        ...common,
+        background: `repeating-linear-gradient(0deg, #0b0a14 0px, #0b0a14 4px, transparent 4px, transparent 8px), linear-gradient(90deg, ${secondary} 0%, ${primary} 50%, ${secondary} 100%)`,
+      };
+    case 'milkdrop':
+      return {
+        ...common,
+        background: `conic-gradient(from 45deg at 50% 50%, ${primary}, ${secondary}, #8B7CF6, ${primary})`,
+      };
     default:
       return {
         ...common,
@@ -308,6 +386,18 @@ interface PlayModeDockProps {
   onDeleteShape: (id: string) => void;
   onReorderShape: (id: string, dir: 'up' | 'down') => void;
   onOpenSelectVisual: () => void;
+  visualSlots?: SceneVisualSlot[];
+  activeVisualSlotId?: string | null;
+  onSelectVisualSlot?: (slotId: string) => void;
+  onAddVisualSlot?: () => void;
+  onToggleVisualSlotFullProjector?: (slotId: string) => void;
+  onToggleVisualSlotShape?: (slotId: string, shapeId: string) => void;
+  onAssignVisualSlotAll?: (slotId: string) => void;
+  onClearVisualSlot?: (slotId: string) => void;
+  onDuplicateVisualSlot?: (slotId: string) => void;
+  onDeleteVisualSlot?: (slotId: string) => void;
+  onToggleVisualSlotHidden?: (slotId: string) => void;
+  onReorderVisualSlot?: (slotId: string, dir: 'up' | 'down') => void;
 }
 
 export const PlayModeDock: React.FC<PlayModeDockProps> = ({
@@ -322,6 +412,18 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   onDeleteShape,
   onReorderShape,
   onOpenSelectVisual,
+  visualSlots,
+  activeVisualSlotId,
+  onSelectVisualSlot,
+  onAddVisualSlot,
+  onToggleVisualSlotFullProjector,
+  onToggleVisualSlotShape,
+  onAssignVisualSlotAll,
+  onClearVisualSlot,
+  onDuplicateVisualSlot,
+  onDeleteVisualSlot,
+  onToggleVisualSlotHidden,
+  onReorderVisualSlot,
 }) => {
   const [tab, setTab] = useState<PlayTab>('shapes');
   const [applyAll, setApplyAll] = useState(false);
@@ -340,6 +442,8 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   } | null>(null);
   const [renamingPreset, setRenamingPreset] = useState<{ id: string; draft: string } | null>(null);
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [savedSwatches, setSavedSwatches] = useState(() => loadCustomSwatches());
+  const presetFileRef = useRef<HTMLInputElement | null>(null);
   const presetStripRef = useRef<HTMLDivElement | null>(null);
   const presetNoticeTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -386,6 +490,14 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   const selectedShape = useMemo(
     () => shapes.find((s) => s.id === selectedShapeId) ?? shapes[0] ?? null,
     [shapes, selectedShapeId],
+  );
+  const hasSlotMode = Boolean(visualSlots && onSelectVisualSlot);
+  const activeSlot = useMemo(
+    () =>
+      hasSlotMode
+        ? visualSlots!.find((s) => s.id === activeVisualSlotId) ?? visualSlots![0] ?? null
+        : null,
+    [activeVisualSlotId, hasSlotMode, visualSlots],
   );
   const sceneMiniMapData = useSceneMiniMapData(shapes);
 
@@ -455,7 +567,19 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
 
   const applyPresetItem = (preset: AdjustPresetItem) => {
     setActivePresetId(preset.id);
-    applyPatch({ visualAdjust: { ...preset.values } }, true);
+    if (selectedShape) {
+      const patch: Partial<MappedShape> = {
+        visualAdjust: { ...preset.values },
+      };
+      if (preset.color || preset.secondaryColor) {
+        patch.effect = {
+          ...selectedShape.effect,
+          ...(preset.color ? { color: preset.color } : {}),
+          ...(preset.secondaryColor ? { secondaryColor: preset.secondaryColor } : {}),
+        };
+      }
+      applyPatch(patch, true);
+    }
   };
 
   const handleCreatePreset = () => {
@@ -464,6 +588,8 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
       id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name,
       values: { ...adjust },
+      color: selectedShape?.effect.color,
+      secondaryColor: selectedShape?.effect.secondaryColor,
     };
     const next = [...presets, created];
     persistPresets(next);
@@ -481,8 +607,8 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   const openPresetMenuForElement = (presetId: string, el: HTMLElement | null) => {
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const menuWidth = 204;
-    const menuHeight = 196;
+    const menuWidth = 212;
+    const menuHeight = 250;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const clampedX = Math.max(10, Math.min(vw - menuWidth - 10, rect.left + rect.width / 2 - menuWidth / 2));
@@ -524,11 +650,29 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   const handleUpdatePreset = (presetId: string) => {
     const target = presets.find((p) => p.id === presetId);
     if (!target) return;
-    const next = presets.map((p) => (p.id === presetId ? { ...p, values: { ...adjust } } : p));
+    const next = presets.map((p) =>
+      p.id === presetId
+        ? {
+            ...p,
+            values: { ...adjust },
+            color: selectedShape?.effect.color ?? p.color,
+            secondaryColor: selectedShape?.effect.secondaryColor ?? p.secondaryColor,
+          }
+        : p,
+    );
     persistPresets(next);
     setActivePresetId(presetId);
     setPresetMenu(null);
     showPresetNotice(`Updated ${target.name}`);
+  };
+
+  const handleTogglePinPreset = (presetId: string) => {
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) return;
+    const next = presets.map((p) => (p.id === presetId ? { ...p, pinned: !p.pinned } : p));
+    persistPresets(next);
+    setPresetMenu(null);
+    showPresetNotice(target.pinned ? `Unpinned ${target.name}` : `Pinned ${target.name}`);
   };
 
   const handleStartRenamePreset = (presetId: string) => {
@@ -567,10 +711,70 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
     setActivePresetId(defaults[0]?.id ?? null);
     setPresetMenu(null);
     if (defaults[0]) {
-      applyPatch({ visualAdjust: { ...defaults[0].values } }, true);
+      applyPresetItem(defaults[0]);
     }
     showPresetNotice('Restored default presets');
   };
+
+  const handleExportPresetsJson = () => {
+    const blob = new Blob(
+      [JSON.stringify({ type: 'lumenmap_adjust_presets', version: 1, presets }, null, 2)],
+      { type: 'application/json' },
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'lumenmap-adjust-presets.json';
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setPresetMenu(null);
+    showPresetNotice('Exported presets');
+  };
+
+  const handleImportPresetsFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result || '{}'));
+        const list = Array.isArray(raw) ? raw : Array.isArray(raw?.presets) ? raw.presets : [];
+        const imported: AdjustPresetItem[] = [];
+        for (const item of list) {
+          if (item && typeof item.name === 'string' && item.values && typeof item.values === 'object') {
+            imported.push({
+              id: `preset_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              name: item.name.trim() || 'Imported Preset',
+              values: { ...DEFAULT_VISUAL_ADJUST, ...item.values },
+              color: typeof item.color === 'string' ? item.color : undefined,
+              secondaryColor: typeof item.secondaryColor === 'string' ? item.secondaryColor : undefined,
+              pinned: Boolean(item.pinned),
+            });
+          }
+        }
+        if (imported.length === 0) {
+          showPresetNotice('No valid presets found');
+          return;
+        }
+        persistPresets([...imported, ...presets]);
+        showPresetNotice(`Imported ${imported.length} preset(s)`);
+      } catch {
+        showPresetNotice('Invalid preset file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const sortedPresets = useMemo(
+    () =>
+      [...presets].sort((a, b) => {
+        if (a.pinned && !b.pinned) return -1;
+        if (!a.pinned && b.pinned) return 1;
+        return 0;
+      }),
+    [presets],
+  );
 
   const handleRandomize = () => {
     const r = (min: number, max: number) => Math.round(min + Math.random() * (max - min));
@@ -781,9 +985,31 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
   };
 
   const backdrop = selectedShape ? getShapeVisualBackdrop(selectedShape) : null;
+  const dockRootRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    const el = dockRootRef.current;
+    if (!el) return;
+    const syncPlayDockHeight = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        document.documentElement.style.setProperty('--lumen-play-dock-h', `${Math.ceil(rect.height)}px`);
+      }
+    };
+    syncPlayDockHeight();
+    const ro = new ResizeObserver(syncPlayDockHeight);
+    ro.observe(el);
+    window.addEventListener('resize', syncPlayDockHeight);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncPlayDockHeight);
+      document.documentElement.style.setProperty('--lumen-play-dock-h', '0px');
+    };
+  }, [dockHeightVh, tab]);
 
   return (
-    <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col border-t border-white/10 bg-[#161424]/95 backdrop-blur-md">
+    <div ref={dockRootRef} className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col border-t border-white/10 bg-[#161424]/95 backdrop-blur-md">
       {/* Draggable resize handle pill */}
       <div
         onPointerDown={startDockResize}
@@ -800,126 +1026,341 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
         style={{ height: `${dockHeightVh}vh` }}
         className="overflow-y-auto px-3 pb-2.5"
       >
-        {!selectedShape ? (
+        {!selectedShape && !activeSlot ? (
           <div className="py-8 text-center text-xs text-[#9E99B8]">
-            No shapes yet — switch to Fit mode to map a shape first.
+            No visuals or shapes yet — tap + to add a visual, or switch to Fit mode to map a shape.
           </div>
         ) : tab === 'shapes' ? (
           <div className="space-y-2.5">
-            {/* Shape Selector Row with Live SVG Silhouettes + All / Clear */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {shapes.map((sh) => {
-                const active = applyAll || sh.id === selectedShape.id;
-                return (
+            {hasSlotMode && activeSlot ? (
+              <>
+                {/* Quiet assignment summary */}
+                <div className="flex items-center justify-between px-0.5 text-[11px] text-[#9E99B8]">
+                  <span className="truncate font-medium text-[#d5d0eb]">{activeSlot.name}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {!activeSlot.fullProjector && activeSlot.shapeIds.length === 0
+                      ? 'No shapes assigned'
+                      : [
+                          activeSlot.fullProjector ? 'Full projector' : null,
+                          activeSlot.shapeIds.length > 0
+                            ? `${activeSlot.shapeIds.length} ${activeSlot.shapeIds.length === 1 ? 'shape' : 'shapes'}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                  </span>
+                </div>
+
+                {/* Video 1 Assignment Row: Slot 1 = Full Projector, then Shape Thumbnails, then All / Clear */}
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   <button
-                    key={sh.id}
                     type="button"
-                    onClick={() => {
-                      setApplyAll(false);
-                      onSelectShape(sh.id);
-                    }}
-                    className={`flex h-12 shrink-0 items-center gap-2 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
-                      active
-                        ? 'border-[#8B7CF6] bg-[#8B7CF6]/25 text-white'
-                        : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
+                    onClick={() => onToggleVisualSlotFullProjector?.(activeSlot.id)}
+                    title="Assign visual to the entire projector output background"
+                    className={`flex h-12 min-w-[66px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-2 text-[10px] font-semibold transition-colors ${
+                      activeSlot.fullProjector
+                        ? 'border-[#34D399] bg-[#34D399]/20 text-white shadow-[0_0_0_1px_rgba(52,211,153,0.35)]'
+                        : 'border-white/15 bg-[#242136] text-[#c7c2df] hover:border-white/30 hover:text-white'
                     }`}
                   >
-                    <ShapeMiniMapThumb
-                      shape={sh}
-                      active={active}
-                      sceneData={sceneMiniMapData}
-                      compact
-                    />
-                    <span className="max-w-[82px] truncate">{sh.name}</span>
+                    <span
+                      className={`flex h-6 w-8 items-center justify-center rounded border ${
+                        activeSlot.fullProjector
+                          ? 'border-[#34D399] bg-[#34D399]/20'
+                          : 'border-white/35 bg-black/25'
+                      }`}
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="whitespace-nowrap">Full</span>
                   </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => setApplyAll((v) => !v)}
-                className={`h-12 shrink-0 rounded-xl border px-3.5 text-xs font-semibold ${
-                  applyAll
-                    ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
-                    : 'border-white/10 bg-[#242136] text-white'
-                }`}
-              >
-                {applyAll ? 'Clear' : 'All'}
-              </button>
-            </div>
 
-            {/* Action Grid */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={onOpenSelectVisual}
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:border-[#8B7CF6]/60"
-              >
-                <Palette className="h-4 w-4 text-[#8B7CF6]" />
-                Replace Visual
-              </button>
-              <button
-                type="button"
-                onClick={() => onDuplicateShape(selectedShape.id)}
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
-              >
-                <Copy className="h-4 w-4 text-[#9E99B8]" />
-                Duplicate
-              </button>
-              <button
-                type="button"
-                onClick={() => onReorderShape(selectedShape.id, 'down')}
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
-              >
-                <ArrowDown className="h-4 w-4 text-[#9E99B8]" />
-                Move Backward
-              </button>
-              <button
-                type="button"
-                onClick={() => onReorderShape(selectedShape.id, 'up')}
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
-              >
-                <ArrowUp className="h-4 w-4 text-[#9E99B8]" />
-                Move Forward
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateShape(selectedShape.id, { visible: !selectedShape.visible }, true)}
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
-              >
-                {selectedShape.visible ? <EyeOff className="h-4 w-4 text-[#9E99B8]" /> : <Eye className="h-4 w-4 text-[#34D399]" />}
-                {selectedShape.visible ? 'Hide' : 'Show'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  applyPatch(
-                    {
-                      visualAdjust: { ...DEFAULT_VISUAL_ADJUST },
-                      colorGrade: { ...DEFAULT_COLOR_GRADE },
-                      fxStack: [],
-                      visualCrop: DEFAULT_CROP,
-                      visualFitMode: 'fit',
-                      mediaFitMode: 'fill',
-                      mediaZoom: 1,
-                      mediaPan: { x: 0, y: 0 },
-                    },
-                    true,
-                  )
-                }
-                className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
-              >
-                <RotateCcw className="h-4 w-4 text-[#34D399]" />
-                Reset Settings
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => onDeleteShape(selectedShape.id)}
-              className="flex w-full items-center gap-2 rounded-xl border border-[#ef4444]/25 bg-[#ef4444]/10 px-3 py-2.5 text-xs font-semibold text-[#f87171] hover:bg-[#ef4444]/20"
-            >
-              <Trash2 className="h-4 w-4" />
-              Delete Shape
-            </button>
+                  {shapes.map((sh) => {
+                    const assigned = activeSlot.shapeIds.includes(sh.id);
+                    return (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        onClick={() => {
+                          onToggleVisualSlotShape?.(activeSlot.id, sh.id);
+                          onSelectShape(sh.id);
+                        }}
+                        className={`flex h-12 shrink-0 items-center gap-2 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                          assigned
+                            ? 'border-[#8B7CF6] bg-[#8B7CF6]/25 text-white'
+                            : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        <ShapeMiniMapThumb
+                          shape={sh}
+                          active={assigned}
+                          sceneData={sceneMiniMapData}
+                          compact
+                        />
+                        <span className="max-w-[78px] truncate">{sh.name}</span>
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allSelected =
+                        shapes.length > 0 && activeSlot.shapeIds.length === shapes.length;
+                      if (allSelected) {
+                        onClearVisualSlot?.(activeSlot.id);
+                      } else {
+                        onAssignVisualSlotAll?.(activeSlot.id);
+                      }
+                    }}
+                    className={`h-12 shrink-0 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
+                      shapes.length > 0 && activeSlot.shapeIds.length === shapes.length
+                        ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                        : 'border-white/10 bg-[#242136] text-white hover:border-white/25'
+                    }`}
+                  >
+                    {shapes.length > 0 && activeSlot.shapeIds.length === shapes.length
+                      ? 'Clear'
+                      : 'All'}
+                  </button>
+
+                  {(activeSlot.fullProjector || activeSlot.shapeIds.length > 0) &&
+                    !(shapes.length > 0 && activeSlot.shapeIds.length === shapes.length) && (
+                      <button
+                        type="button"
+                        onClick={() => onClearVisualSlot?.(activeSlot.id)}
+                        className="h-12 shrink-0 rounded-xl border border-white/10 bg-[#242136] px-3 text-xs font-medium text-[#d5d0eb] hover:border-white/25 hover:text-white"
+                      >
+                        Clear
+                      </button>
+                    )}
+                </div>
+
+                {/* Per-Visual Action Grid */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenSelectVisual}
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:border-[#8B7CF6]/60"
+                  >
+                    <Palette className="h-4 w-4 text-[#8B7CF6]" />
+                    Replace Visual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onDuplicateVisualSlot
+                        ? onDuplicateVisualSlot(activeSlot.id)
+                        : selectedShape && onDuplicateShape(selectedShape.id)
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <Copy className="h-4 w-4 text-[#9E99B8]" />
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReorderVisualSlot
+                        ? onReorderVisualSlot(activeSlot.id, 'down')
+                        : selectedShape && onReorderShape(selectedShape.id, 'down')
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <ArrowDown className="h-4 w-4 text-[#9E99B8]" />
+                    Move Backward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReorderVisualSlot
+                        ? onReorderVisualSlot(activeSlot.id, 'up')
+                        : selectedShape && onReorderShape(selectedShape.id, 'up')
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <ArrowUp className="h-4 w-4 text-[#9E99B8]" />
+                    Move Forward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onToggleVisualSlotHidden
+                        ? onToggleVisualSlotHidden(activeSlot.id)
+                        : selectedShape &&
+                          onUpdateShape(selectedShape.id, { visible: !selectedShape.visible }, true)
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    {!activeSlot.hidden ? (
+                      <EyeOff className="h-4 w-4 text-[#9E99B8]" />
+                    ) : (
+                      <Eye className="h-4 w-4 text-[#34D399]" />
+                    )}
+                    {!activeSlot.hidden ? 'Hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectedShape &&
+                      applyPatch(
+                        {
+                          visualAdjust: { ...DEFAULT_VISUAL_ADJUST },
+                          colorGrade: { ...DEFAULT_COLOR_GRADE },
+                          fxStack: [],
+                          visualCrop: DEFAULT_CROP,
+                          visualFitMode: 'fit',
+                          mediaFitMode: 'fill',
+                          mediaZoom: 1,
+                          mediaPan: { x: 0, y: 0 },
+                        },
+                        true,
+                      )
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <RotateCcw className="h-4 w-4 text-[#34D399]" />
+                    Reset Settings
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDeleteVisualSlot
+                      ? onDeleteVisualSlot(activeSlot.id)
+                      : selectedShape && onDeleteShape(selectedShape.id)
+                  }
+                  className="flex w-full items-center gap-2 rounded-xl border border-[#ef4444]/25 bg-[#ef4444]/10 px-3 py-2.5 text-xs font-semibold text-[#f87171] hover:bg-[#ef4444]/20"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete Visual
+                </button>
+              </>
+            ) : (
+              <>
+                {/* Legacy Shape Selector Row */}
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {shapes.map((sh) => {
+                    const active = applyAll || sh.id === selectedShape?.id;
+                    return (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        onClick={() => {
+                          setApplyAll(false);
+                          onSelectShape(sh.id);
+                        }}
+                        className={`flex h-12 shrink-0 items-center gap-2 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border-[#8B7CF6] bg-[#8B7CF6]/25 text-white'
+                            : 'border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white'
+                        }`}
+                      >
+                        <ShapeMiniMapThumb
+                          shape={sh}
+                          active={active}
+                          sceneData={sceneMiniMapData}
+                          compact
+                        />
+                        <span className="max-w-[82px] truncate">{sh.name}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setApplyAll((v) => !v)}
+                    className={`h-12 shrink-0 rounded-xl border px-3.5 text-xs font-semibold ${
+                      applyAll
+                        ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                        : 'border-white/10 bg-[#242136] text-white'
+                    }`}
+                  >
+                    {applyAll ? 'Clear' : 'All'}
+                  </button>
+                </div>
+
+                {/* Action Grid */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenSelectVisual}
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:border-[#8B7CF6]/60"
+                  >
+                    <Palette className="h-4 w-4 text-[#8B7CF6]" />
+                    Replace Visual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectedShape && onDuplicateShape(selectedShape.id)}
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <Copy className="h-4 w-4 text-[#9E99B8]" />
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectedShape && onReorderShape(selectedShape.id, 'down')}
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <ArrowDown className="h-4 w-4 text-[#9E99B8]" />
+                    Move Backward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectedShape && onReorderShape(selectedShape.id, 'up')}
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <ArrowUp className="h-4 w-4 text-[#9E99B8]" />
+                    Move Forward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectedShape &&
+                      onUpdateShape(selectedShape.id, { visible: !selectedShape.visible }, true)
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    {selectedShape?.visible ? (
+                      <EyeOff className="h-4 w-4 text-[#9E99B8]" />
+                    ) : (
+                      <Eye className="h-4 w-4 text-[#34D399]" />
+                    )}
+                    {selectedShape?.visible ? 'Hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyPatch(
+                        {
+                          visualAdjust: { ...DEFAULT_VISUAL_ADJUST },
+                          colorGrade: { ...DEFAULT_COLOR_GRADE },
+                          fxStack: [],
+                          visualCrop: DEFAULT_CROP,
+                          visualFitMode: 'fit',
+                          mediaFitMode: 'fill',
+                          mediaZoom: 1,
+                          mediaPan: { x: 0, y: 0 },
+                        },
+                        true,
+                      )
+                    }
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#242136] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#302c46]"
+                  >
+                    <RotateCcw className="h-4 w-4 text-[#34D399]" />
+                    Reset Settings
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectedShape && onDeleteShape(selectedShape.id)}
+                  className="flex w-full items-center gap-2 rounded-xl border border-[#ef4444]/25 bg-[#ef4444]/10 px-3 py-2.5 text-xs font-semibold text-[#f87171] hover:bg-[#ef4444]/20"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete Shape
+                </button>
+              </>
+            )}
           </div>
         ) : tab === 'adjust' ? (
           isMediaVisual ? (
@@ -1150,9 +1591,11 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
             </div>
           ) : isSolidVisual ? (
             <div className="space-y-3">
-              {/* Solid Color Swatch Row */}
+              {/* Solid Color Swatch Row + Saved Palette Library */}
               <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                {SOLID_SWATCHES.map((hex) => {
+                {Array.from(
+                  new Set([...SOLID_SWATCHES, ...savedSwatches.map((sw) => sw.hex)]),
+                ).map((hex) => {
                   const active = selectedShape.effect.color.toLowerCase() === hex.toLowerCase();
                   return (
                     <button
@@ -1169,6 +1612,27 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                     />
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hex = selectedShape.effect.color;
+                    if (savedSwatches.some((s) => s.hex.toLowerCase() === hex.toLowerCase())) {
+                      showPresetNotice('Already in swatches');
+                      return;
+                    }
+                    const next = saveCustomSwatches([
+                      ...savedSwatches,
+                      { id: `sw_${Date.now()}`, name: hex.toUpperCase(), hex },
+                    ]);
+                    setSavedSwatches(next);
+                    showPresetNotice(`Saved swatch ${hex.toUpperCase()}`);
+                  }}
+                  title="Save active color to Palette Swatches"
+                  className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/15 bg-[#242136] px-2.5 text-[11px] font-medium text-[#d5d0eb] hover:border-[#8B7CF6] hover:text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  Save
+                </button>
               </div>
 
               {/* Clean Opacity / Hue / Saturation / Brightness Sliders */}
@@ -1236,7 +1700,14 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {/* Custom Presets: (+) Create, saved presets (tap to apply, hold/menu to Update/Rename/Delete), Random */}
+              {/* Custom Presets: (+) Create, saved presets with colors/pins, Random, Export/Import */}
+              <input
+                ref={presetFileRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportPresetsFile}
+                className="hidden"
+              />
               <div className="space-y-1.5">
                 <div
                   ref={presetStripRef}
@@ -1246,13 +1717,13 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                     type="button"
                     onClick={handleCreatePreset}
                     aria-label="Create new preset from current settings"
-                    title="Create new preset"
+                    title="Create new preset (with colors)"
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-[#242136] text-[#d5d0eb] transition-colors hover:border-[#8B7CF6] hover:bg-[#8B7CF6] hover:text-white active:scale-95"
                   >
                     <Plus className="h-4 w-4" />
                   </button>
 
-                  {presets.map((preset) => {
+                  {sortedPresets.map((preset) => {
                     const isActive = activePresetId === preset.id;
                     return (
                       <div
@@ -1283,17 +1754,28 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                             applyPresetItem(preset);
                           }}
                           title="Tap to apply • Hold or right-click to edit"
-                          className={`flex shrink-0 select-none items-center py-1.5 text-xs font-semibold ${
-                            isActive ? 'pl-3.5 pr-1.5' : 'px-3.5'
+                          className={`flex shrink-0 select-none items-center gap-1.5 py-1.5 text-xs font-semibold ${
+                            isActive ? 'pl-3 pr-1.5' : 'px-3'
                           }`}
                         >
+                          {preset.pinned && (
+                            <Pin className="h-2.5 w-2.5 shrink-0 fill-current text-amber-300" />
+                          )}
+                          {(preset.color || preset.secondaryColor) && (
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+                              style={{
+                                background: `linear-gradient(135deg, ${preset.color || '#8B7CF6'}, ${preset.secondaryColor || preset.color || '#34D399'})`,
+                              }}
+                            />
+                          )}
                           <span className="max-w-[110px] truncate">{preset.name}</span>
                         </button>
                         {isActive && (
                           <button
                             type="button"
                             aria-label={`Preset options for ${preset.name}`}
-                            title="Update, rename, or delete preset"
+                            title="Update, rename, pin, export, or delete preset"
                             onClick={(e) => {
                               e.stopPropagation();
                               openPresetMenuForElement(preset.id, e.currentTarget.parentElement ?? e.currentTarget);
@@ -1314,6 +1796,23 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                   >
                     <Shuffle className="h-3.5 w-3.5" />
                     Random
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportPresetsJson}
+                    title="Export Adjust Presets JSON"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => presetFileRef.current?.click()}
+                    title="Import Adjust Presets JSON"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#242136] text-[#9E99B8] hover:text-white"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
@@ -1591,11 +2090,12 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
             ) : (
               visibleFx.map((fx) => {
                 const meta = FX_CATALOG.find((c) => c.type === fx.type)!;
+                const FxIcon = meta.Icon;
                 return (
                   <div key={fx.id} className="space-y-2 rounded-2xl border border-white/10 bg-[#242136] p-3">
                     <div className="flex items-center justify-between">
                       <span className="flex items-center gap-2 text-xs font-semibold text-white">
-                        <Sparkles className="h-3.5 w-3.5 text-[#8B7CF6]" />
+                        <FxIcon className="h-3.5 w-3.5 text-[#8B7CF6]" />
                         {meta.label}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -1652,8 +2152,54 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
         )}
       </div>
 
+      {/* Multi-Visual Slot Strip (when independent visual slots enabled) */}
+      {hasSlotMode && visualSlots && (
+        <div className="flex items-center gap-1.5 overflow-x-auto border-t border-white/[0.08] bg-[#161322] px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {visualSlots.map((slot) => {
+            const isActive = slot.id === activeSlot?.id;
+            const bgStyle: React.CSSProperties =
+              slot.mediaDataUrl && slot.visualSource === 'image'
+                ? { backgroundImage: `url(${slot.mediaDataUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }
+                : {
+                    background: `linear-gradient(135deg, ${slot.effect.color || '#8B7CF6'}, ${slot.effect.secondaryColor || '#34D399'})`,
+                  };
+            return (
+              <button
+                key={slot.id}
+                type="button"
+                onClick={() => onSelectVisualSlot?.(slot.id)}
+                title={slot.name}
+                style={bgStyle}
+                className={`relative h-9 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
+                  isActive
+                    ? 'border-[#8B7CF6] shadow-[0_0_0_1px_rgba(139,124,246,0.5)] scale-[1.03]'
+                    : 'border-white/15 opacity-75 hover:opacity-100'
+                } ${slot.hidden ? 'grayscale opacity-40' : ''}`}
+              >
+                {slot.fullProjector && (
+                  <span className="absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 text-[8px] font-bold text-[#34D399]">
+                    Full
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          {onAddVisualSlot && (
+            <button
+              type="button"
+              onClick={onAddVisualSlot}
+              aria-label="Add visual slot"
+              title="Add independent visual to scene"
+              className="flex h-9 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-white/25 bg-white/[0.04] text-[#d5d0eb] hover:border-[#8B7CF6] hover:text-white"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Bottom Tab Bar + Visual Swatch + Purple "+" Button */}
-      <div className="flex items-center gap-1 border-t border-white/[0.08] bg-[#13111f] px-2 py-2">
+      <div className="flex items-center gap-1 border-t border-white/[0.08] bg-[#13111f] px-2 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]">
         <button
           type="button"
           onClick={onOpenSelectVisual}
@@ -1688,7 +2234,7 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
 
         <button
           type="button"
-          onClick={onOpenSelectVisual}
+          onClick={() => (onAddVisualSlot ? onAddVisualSlot() : onOpenSelectVisual())}
           aria-label="Add visual"
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#8B7CF6] text-white shadow-lg hover:bg-[#7A68F0]"
         >
@@ -1701,11 +2247,11 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
         fxPickerOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[80] flex items-end justify-center bg-black/75 p-4 sm:items-center"
+            className="fixed inset-0 z-[80] flex items-end justify-center bg-black/75 p-4 pb-[max(16px,env(safe-area-inset-bottom))] sm:items-center"
             onClick={() => setFxPickerOpen(false)}
           >
             <div
-              className="w-full max-w-md rounded-3xl border border-white/10 bg-[#1e1b2e] p-4 shadow-2xl"
+              className="lumen-spring-pop max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-white/10 bg-[#1e1b2e] p-4 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="mb-3 flex items-center justify-between">
@@ -1719,17 +2265,20 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
-                {FX_CATALOG.map((item) => (
-                  <button
-                    key={item.type}
-                    type="button"
-                    onClick={() => addEffect(item.type)}
-                    className="flex items-center gap-2.5 rounded-2xl border border-white/[0.08] bg-[#242136] px-3.5 py-3 text-left text-sm font-medium text-white transition-colors hover:border-[#8B7CF6]"
-                  >
-                    <Sparkles className="h-4 w-4 text-[#8B7CF6]" />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
+                {FX_CATALOG.map((item) => {
+                  const FxIcon = item.Icon;
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => addEffect(item.type)}
+                      className="flex items-center gap-2.5 rounded-2xl border border-white/[0.08] bg-[#242136] px-3.5 py-3 text-left text-sm font-medium text-white transition-colors hover:border-[#8B7CF6]"
+                    >
+                      <FxIcon className="h-4 w-4 shrink-0 text-[#8B7CF6]" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>,
@@ -1756,11 +2305,19 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                 aria-label={`Options for ${menuTarget.name}`}
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  left: `${presetMenu.x}px`,
-                  top: `${presetMenu.y}px`,
+                  left: `${
+                    typeof window !== 'undefined'
+                      ? Math.max(12, Math.min(window.innerWidth - 220, presetMenu.x))
+                      : presetMenu.x
+                  }px`,
+                  top: `${
+                    typeof window !== 'undefined'
+                      ? Math.max(12, Math.min(window.innerHeight - 16, presetMenu.y))
+                      : presetMenu.y
+                  }px`,
                   transform: presetMenu.openAbove ? 'translateY(-100%)' : 'none',
                 }}
-                className="fixed w-[208px] overflow-hidden rounded-2xl border border-white/15 bg-[#1e1b2e]/98 p-1.5 text-sm text-white shadow-2xl backdrop-blur-md"
+                className="fixed w-[208px] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-white/15 bg-[#1e1b2e]/98 p-1.5 text-sm text-white shadow-2xl backdrop-blur-md"
               >
                 <div className="truncate px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#9E99B8]">
                   {menuTarget.name}
@@ -1777,11 +2334,29 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                 <button
                   type="button"
                   role="menuitem"
+                  onClick={() => handleTogglePinPreset(menuTarget.id)}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-white transition-colors hover:bg-white/10"
+                >
+                  <Pin className={`h-4 w-4 ${menuTarget.pinned ? 'text-amber-300' : 'text-[#d5d0eb]'}`} />
+                  <span>{menuTarget.pinned ? 'Unpin Preset' : 'Pin Preset'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => handleStartRenamePreset(menuTarget.id)}
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-white transition-colors hover:bg-white/10"
                 >
                   <Pencil className="h-4 w-4 text-[#d5d0eb]" />
                   <span>Rename Preset</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportPresetsJson}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-white transition-colors hover:bg-white/10"
+                >
+                  <Download className="h-4 w-4 text-[#34D399]" />
+                  <span>Export JSON</span>
                 </button>
                 <button
                   type="button"
@@ -1844,7 +2419,7 @@ export const PlayModeDock: React.FC<PlayModeDockProps> = ({
                   setRenamingPreset((prev) => (prev ? { ...prev, draft: e.target.value } : null))
                 }
                 placeholder="Preset name"
-                className="w-full rounded-xl border border-white/15 bg-[#141221] px-3 py-2.5 text-sm text-white placeholder-[#7d7896] focus:border-[#8B7CF6] focus:outline-none"
+                className="w-full rounded-xl border border-white/15 bg-[#141221] px-3 py-2.5 text-sm text-white placeholder-[#A8A3C4] focus:border-[#8B7CF6] focus:outline-none"
               />
               <div className="mt-3 flex items-center justify-end gap-2">
                 <button

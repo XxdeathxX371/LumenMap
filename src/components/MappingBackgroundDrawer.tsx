@@ -10,10 +10,11 @@ import {
   Pause,
   Play,
   RotateCcw,
+  SwitchCamera,
   Upload,
   X,
 } from 'lucide-react';
-import { BackgroundSettings } from '../types/studio';
+import { BackgroundSettings, CameraFacingMode } from '../types/studio';
 
 interface MappingBackgroundDrawerProps {
   isOpen: boolean;
@@ -21,8 +22,10 @@ interface MappingBackgroundDrawerProps {
   background: BackgroundSettings;
   cameraActive: boolean;
   cameraError: string | null;
+  cameraFacingMode: CameraFacingMode;
+  onChangeCameraFacingMode: (mode: CameraFacingMode) => void;
   onUpdateBackground: (patch: Partial<BackgroundSettings>) => void;
-  onStartCamera: () => void;
+  onStartCamera: (overrideFacing?: CameraFacingMode) => void;
   onStopCamera: () => void;
   onFreezeCamera: () => void;
   onResumeCamera: () => void;
@@ -34,6 +37,8 @@ export const MappingBackgroundDrawer: React.FC<MappingBackgroundDrawerProps> = (
   background,
   cameraActive,
   cameraError,
+  cameraFacingMode,
+  onChangeCameraFacingMode,
   onUpdateBackground,
   onStartCamera,
   onStopCamera,
@@ -284,11 +289,42 @@ export const MappingBackgroundDrawer: React.FC<MappingBackgroundDrawerProps> = (
           }}
         />
 
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#242136] px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#d5d0eb]">
+            <SwitchCamera className="h-3.5 w-3.5 text-[#34D399]" />
+            <span>Camera Lens</span>
+          </div>
+          <div className="flex rounded-lg border border-white/10 bg-[#161424] p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => onChangeCameraFacingMode('environment')}
+              className={`rounded-md px-3 py-1 transition-colors ${
+                cameraFacingMode === 'environment'
+                  ? 'bg-[#34D399] text-[#11101b]'
+                  : 'text-[#9E99B8] hover:text-white'
+              }`}
+            >
+              Rear
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeCameraFacingMode('user')}
+              className={`rounded-md px-3 py-1 transition-colors ${
+                cameraFacingMode === 'user'
+                  ? 'bg-[#34D399] text-[#11101b]'
+                  : 'text-[#9E99B8] hover:text-white'
+              }`}
+            >
+              Front
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {!cameraActive ? (
             <button
               type="button"
-              onClick={onStartCamera}
+              onClick={() => onStartCamera(cameraFacingMode)}
               className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#242136] px-2.5 py-2.5 text-xs font-medium text-white hover:border-[#34D399]/60"
             >
               <Camera className="h-3.5 w-3.5 text-[#34D399]" />

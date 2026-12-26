@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { ProjectData } from '../types/studio';
 import { RecentProjectEntry } from './HomeScreen';
-import { STARTER_TEMPLATES, StarterTemplateMeta } from '../data/defaultScene';
+import {
+  createProjectFromTemplate,
+  STARTER_TEMPLATES,
+  StarterTemplateMeta,
+} from '../data/defaultScene';
+import { QuickLayoutMiniPreview } from './QuickLayoutManagerModal';
 
 interface ProjectLibraryModalProps {
   isOpen: boolean;
@@ -52,6 +57,14 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
     if (!q) return projects;
     return projects.filter((p) => p.name.toLowerCase().includes(q));
   }, [projects, search]);
+
+  const templatePreviewShapes = useMemo(() => {
+    const map: Record<string, ProjectData['shapes']> = {};
+    for (const tpl of STARTER_TEMPLATES) {
+      map[tpl.id] = createProjectFromTemplate(tpl.id).shapes;
+    }
+    return map;
+  }, []);
 
   if (!isOpen) return null;
 
@@ -127,7 +140,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       />
 
       <div
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#242136] shadow-2xl"
+        className="flex max-h-[min(86dvh,calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-24px))] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#242136] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -302,6 +315,12 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                             }}
                             className="block w-full text-left"
                           >
+                            <div className="mb-2.5 overflow-hidden rounded-xl border border-white/[0.06] bg-[#0f0d1a]">
+                              <QuickLayoutMiniPreview
+                                shapes={entry.data.shapes}
+                                className="h-24 w-full"
+                              />
+                            </div>
                             <div className="truncate text-sm font-semibold text-white hover:text-[#34D399]">
                               {entry.name}
                             </div>
@@ -369,7 +388,15 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                   }}
                   className="group flex w-60 shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#161424] text-left shadow-lg transition-colors hover:border-[#8B7CF6]/70"
                 >
-                  <div className="h-24 w-full" style={{ background: tpl.gradient }} />
+                  <div
+                    className="relative h-24 w-full overflow-hidden"
+                    style={{ background: tpl.gradient }}
+                  >
+                    <QuickLayoutMiniPreview
+                      shapes={templatePreviewShapes[tpl.id] ?? []}
+                      className="h-full w-full"
+                    />
+                  </div>
                   <div className="flex flex-1 flex-col justify-between p-3.5">
                     <div>
                       <div className="text-sm font-semibold text-white group-hover:text-[#34D399]">
