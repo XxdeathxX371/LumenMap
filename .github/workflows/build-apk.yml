@@ -47,13 +47,13 @@ jobs:
         run: |
           SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1)"
           if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
             MISSING=""
             [ -d "$ANDROID_HOME/platform-tools" ] || MISSING="$MISSING platform-tools"
             [ -d "$ANDROID_HOME/platforms/android-36" ] || MISSING="$MISSING platforms;android-36"
             [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || MISSING="$MISSING build-tools;36.0.0"
             if [ -n "$MISSING" ]; then
-              "$SDKMANAGER" $MISSING
+              yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" $MISSING
             fi
           fi
 
@@ -69,7 +69,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.cache-node.outputs.cache-hit != 'true'
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Sync web build and native bridge to Android
         run: npm run apk:sync

@@ -32,7 +32,7 @@ jobs:
 
       - name: Install root dependencies
         if: steps.cache-root-node.outputs.cache-hit != 'true'
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build web bundle
         run: npm run build
@@ -47,7 +47,7 @@ jobs:
       - name: Install Electron dependencies
         if: steps.cache-electron-node.outputs.cache-hit != 'true'
         working-directory: electron
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build Windows Installer & Portable EXE
         working-directory: electron
